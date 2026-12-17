@@ -1,50 +1,131 @@
-//! The main window: state, messages, update and view.
+//! Application state, messages and update logic. Rendering lives in [`crate::view`].
 
-use folio_aqua::controls::{search_field, segmented, toolbar_button};
-use folio_aqua::layout::{empty_state, separator, sidebar, sidebar_item, sidebar_section, toolbar};
-use folio_aqua::theme::{tokens, window_background};
-use folio_aqua::window::{TrafficLight, has_native_traffic_lights, resize_frame, traffic_lights};
-use folio_aqua::{Icon, tokens::metrics};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use folio_aqua::window::{TrafficLight, has_native_traffic_lights};
+use folio_core::import::{self, ImportReport};
+use folio_core::{
+    AppPaths, Book, BookId, Collection, CollectionId, Library, LibraryView, Settings, Sort,
+};
+use iced::futures::channel::oneshot;
 use iced::theme::Mode;
-use iced::widget::{Column, column, container, mouse_area, row, space};
-use iced::{Background, Element, Length, Subscription, Task, Theme, keyboard, system, window};
+use iced::{Subscription, Task, Theme, keyboard, system, window};
 
 use crate::section::Section;
+use crate::watch;
 
 /// Id of the sidebar search field, for keyboard focus.
-const SEARCH_ID: &str = "library-search";
+pub const SEARCH_ID: &str = "library-search";
+/// Id of the collection name field.
+pub const COLLECTION_NAME_ID: &str = "collection-name";
 
-/// Grid or list presentation of the library.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum LibraryView {
-    #[default]
-    Grid,
-    List,
+/// How long a toast stays visible.
+const TOAST_DURATION: Duration = Duration::from_secs(4);
+/// Files dropped within this window are imported as one batch.
+const DROP_BATCH_WINDOW: Duration = Duration::from_millis(250);
+/// Supported extensions offered by the file dialog.
+const EXTENSIONS: [&str; 9] = [
+    "epub", "pdf", "m4b", "m4a", "mp3", "flac", "ogg", "oga", "opus",
+];
+
+/// A floating pull-down menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Menu {
+    Sort,
+    Add,
+}
+
+/// A modal sheet.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Sheet {
+    /// "Get Info" for a book.
+    Info {
+        book: Box<Book>,
+        collections: HashSet<CollectionId>,
+        confirm_remove: bool,
+    },
+    /// Create (`id: None`) or edit a collection.
+    Collection {
+        id: Option<CollectionId>,
+        name: String,
+    },
+    /// Library settings.
+    Settings,
 }
 
 /// Application state.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Folio {
-    appearance: Mode,
-    section: Section,
-    library_view: LibraryView,
-    search: String,
-    window_focused: bool,
+    pub(crate) paths: AppPaths,
+    pub(crate) library: Result<Library, String>,
+    pub(crate) settings: Settings,
+    pub(crate) appearance: Mode,
+    pub(crate) section: Section,
+    pub(crate) search: String,
+    pub(crate) books: Vec<Book>,
+    pub(crate) collections: Vec<Collection>,
+    pub(crate) menu: Option<Menu>,
+    pub(crate) sheet: Option<Sheet>,
+    pub(crate) importing: usize,
+    pub(crate) pending_drops: Vec<PathBuf>,
+    pub(crate) toast: Option<(u64, String)>,
+    toast_counter: u64,
+    pub(crate) file_hover: bool,
+    pub(crate) window_focused: bool,
 }
 
 /// Application messages.
 #[derive(Debug, Clone)]
 pub enum Message {
+    // Window & system
     AppearanceChanged(Mode),
-    SectionSelected(Section),
-    LibraryViewSelected(LibraryView),
-    SearchChanged(String),
-    FocusSearch,
     WindowFocusChanged(bool),
     DragWindow,
     ToggleMaximize,
     TrafficLight(TrafficLight),
     Resize(window::Direction),
+    FileHovered,
+    FileHoverLeft,
+    FileDropped(PathBuf),
+    // Navigation
+    SectionSelected(Section),
+    SearchChanged(String),
+    FocusSearch,
+    LibraryViewSelected(LibraryView),
+    ToggleMenu(Menu),
+    SortSelected(Sort),
+    Dismiss,
+    // Import
+    AddFiles,
+    AddFolder,
+    PathsChosen(Vec<PathBuf>),
+    FlushDrops,
+    WatchedFiles(Vec<PathBuf>),
+    /// An import batch finished; `quiet` suppresses duplicate-only notices (watch folder).
+    ImportFinished(Arc<ImportReport>, bool),
+    ToastExpired(u64),
+    // Book info
+    ShowInfo(BookId),
+    SetWantToRead(bool),
+    SetFinished(bool),
+    SetInCollection(CollectionId, bool),
+    RequestRemove(bool),
+    ConfirmRemove,
+    // Collections
+    NewCollection,
+    EditCollection(CollectionId),
+    CollectionNameChanged(String),
+    SaveCollection,
+    DeleteCollection(CollectionId),
+    // Settings
+    OpenSettings,
+    SetCopyToLibrary(bool),
+    ChooseWatchFolder,
+    WatchFolderChosen(Option<PathBuf>),
+    ClearWatchFolder,
 }
 
 /// Whether the window uses a translucent, blurred backdrop behind the sidebar.
@@ -70,21 +151,83 @@ pub fn window_settings() -> window::Settings {
     }
 }
 
+/// Runs blocking work on its own thread and resolves with its result.
+fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> impl Future<Output = T> + Send + 'static {
+    let (tx, rx) = oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(work());
+    });
+    async move { rx.await.expect("worker thread finished without a result") }
+}
+
 impl Folio {
-    /// Creates the initial state and asks the OS for its appearance.
+    /// Opens the library and settings, then asks the OS for its appearance.
+    ///
+    /// `FOLIO_DATA_DIR` keeps all data under one folder instead of the
+    /// standard per-user locations (development and portable installs).
     pub fn new() -> (Self, Task<Message>) {
-        (
-            Self {
-                window_focused: true,
-                ..Self::default()
-            },
-            system::theme().map(Message::AppearanceChanged),
-        )
+        let paths = match std::env::var_os("FOLIO_DATA_DIR") {
+            Some(dir) => AppPaths::rooted(dir),
+            None => AppPaths::standard().unwrap_or_else(|_| AppPaths::rooted(".folio")),
+        };
+        tracing::info!(data = %paths.data_dir.display(), "library location");
+        Self::with_paths(paths)
+    }
+
+    /// Creates the state for a given data location.
+    pub fn with_paths(paths: AppPaths) -> (Self, Task<Message>) {
+        let settings = Settings::load(&paths.settings_file()).unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "settings unreadable, using defaults");
+            Settings::default()
+        });
+        let library = paths
+            .ensure()
+            .map_err(|e| e.to_string())
+            .and_then(|()| Library::open(&paths.database()).map_err(|e| e.to_string()));
+        if let Err(e) = &library {
+            tracing::error!(error = %e, "cannot open library");
+        }
+
+        let mut app = Self {
+            paths,
+            library,
+            settings,
+            appearance: Mode::None,
+            section: Section::default(),
+            search: String::new(),
+            books: Vec::new(),
+            collections: Vec::new(),
+            menu: None,
+            sheet: None,
+            importing: 0,
+            pending_drops: Vec::new(),
+            toast: None,
+            toast_counter: 0,
+            file_hover: false,
+            window_focused: true,
+        };
+        app.reload();
+
+        (app, system::theme().map(Message::AppearanceChanged))
     }
 
     /// Window title.
     pub fn title(&self) -> String {
-        format!("Folio — {}", self.section.title())
+        format!("Folio — {}", self.section_title())
+    }
+
+    /// The toolbar / window title of the current section.
+    pub fn section_title(&self) -> &str {
+        match self.section {
+            Section::Collection(id) => self
+                .collections
+                .iter()
+                .find(|c| c.id == id)
+                .map_or("Collection", |c| c.name.as_str()),
+            section => section.title(),
+        }
     }
 
     /// The current theme.
@@ -92,180 +235,425 @@ impl Folio {
         folio_aqua::theme::theme(self.appearance)
     }
 
-    /// Application-wide style: transparent background on translucent windows.
-    #[allow(clippy::unused_self)]
-    pub fn style(&self, theme: &Theme) -> iced::theme::Style {
-        iced::theme::Style {
-            background_color: window_background(theme, translucent()),
-            text_color: tokens(theme).label,
+    /// Re-reads books and collections for the current section, sort and search.
+    fn reload(&mut self) {
+        let Ok(library) = &self.library else { return };
+        let result = library.collections().and_then(|collections| {
+            self.collections = collections;
+            let sort = if self.section == Section::Home {
+                Sort::Recent
+            } else {
+                self.settings.sort
+            };
+            library.books(self.section.filter(), sort, &self.search)
+        });
+        match result {
+            Ok(books) => self.books = books,
+            Err(e) => tracing::error!(error = %e, "library query failed"),
+        }
+        // A deleted collection cannot stay selected.
+        if let Section::Collection(id) = self.section
+            && !self.collections.iter().any(|c| c.id == id)
+        {
+            self.section = Section::All;
+            self.reload();
+        }
+    }
+
+    fn save_settings(&self) {
+        if let Err(e) = self.settings.save(&self.paths.settings_file()) {
+            tracing::warn!(error = %e, "could not save settings");
+        }
+    }
+
+    fn show_toast(&mut self, message: String) -> Task<Message> {
+        self.toast_counter += 1;
+        let id = self.toast_counter;
+        self.toast = Some((id, message));
+        Task::perform(blocking(|| std::thread::sleep(TOAST_DURATION)), move |()| {
+            Message::ToastExpired(id)
+        })
+    }
+
+    fn start_import(&mut self, inputs: Vec<PathBuf>, quiet: bool) -> Task<Message> {
+        let Ok(library) = &self.library else {
+            return Task::none();
+        };
+        let known = library.hashes().unwrap_or_default();
+        let paths = self.paths.clone();
+        let copy = self.settings.copy_to_library;
+        self.importing += 1;
+        Task::perform(
+            blocking(move || import::import(&inputs, &known, &paths, copy)),
+            move |report| Message::ImportFinished(Arc::new(report), quiet),
+        )
+    }
+
+    /// Inserts imported books and returns the report of what was actually added.
+    ///
+    /// Concurrent batches can import the same file; the loser's insert fails as a
+    /// duplicate, its copied files are deleted and it is reported as a duplicate.
+    fn insert_imported(&self, report: &ImportReport) -> ImportReport {
+        let mut outcome = ImportReport {
+            books: Vec::new(),
+            duplicates: report.duplicates.clone(),
+            failures: report.failures.clone(),
+        };
+        let Ok(library) = &self.library else {
+            return outcome;
+        };
+        for book in &report.books {
+            match library.insert(book) {
+                Ok(()) => outcome.books.push(book.clone()),
+                Err(e) => {
+                    import::delete_owned_files(book, &self.paths);
+                    if matches!(e, folio_core::DbError::Duplicate) {
+                        outcome.duplicates.push(book.path.clone());
+                    } else {
+                        tracing::warn!(title = %book.title, error = %e, "not added");
+                        outcome.failures.push((book.path.clone(), e.to_string()));
+                    }
+                }
+            }
+        }
+        for (path, reason) in &outcome.failures {
+            tracing::warn!(path = %path.display(), %reason, "import failed");
+        }
+        outcome
+    }
+
+    /// Applies a change to the library, then refreshes the visible data.
+    fn mutate(&mut self, change: impl FnOnce(&Library) -> Result<(), folio_core::DbError>) {
+        if let Ok(library) = &self.library
+            && let Err(e) = change(library)
+        {
+            tracing::error!(error = %e, "library update failed");
+        }
+        self.reload();
+    }
+
+    fn refresh_info_sheet(&mut self) {
+        let Ok(library) = &self.library else { return };
+        if let Some(Sheet::Info {
+            book, collections, ..
+        }) = &mut self.sheet
+        {
+            if let Ok(Some(fresh)) = library.book(book.id) {
+                **book = fresh;
+            }
+            if let Ok(fresh) = library.collections_of(book.id) {
+                *collections = fresh;
+            }
+        }
+    }
+
+    fn info_book_id(&self) -> Option<BookId> {
+        match &self.sheet {
+            Some(Sheet::Info { book, .. }) => Some(book.id),
+            _ => None,
         }
     }
 
     /// Handles a message.
+    #[allow(clippy::too_many_lines)]
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::AppearanceChanged(mode) => {
-                self.appearance = mode;
-                Task::none()
+            Message::AppearanceChanged(mode) => self.appearance = mode,
+            Message::WindowFocusChanged(focused) => self.window_focused = focused,
+            Message::DragWindow => return window::latest().and_then(window::drag),
+            Message::ToggleMaximize => {
+                return window::latest().and_then(window::toggle_maximize);
             }
+            Message::TrafficLight(light) => {
+                return window::latest().and_then(move |id| match light {
+                    TrafficLight::Close => window::close(id),
+                    TrafficLight::Minimize => window::minimize(id, true),
+                    TrafficLight::Zoom => window::toggle_maximize(id),
+                });
+            }
+            Message::Resize(direction) => {
+                return window::latest().and_then(move |id| window::drag_resize(id, direction));
+            }
+            Message::FileHovered => self.file_hover = true,
+            Message::FileHoverLeft => self.file_hover = false,
+            Message::FileDropped(path) => {
+                self.file_hover = false;
+                let first = self.pending_drops.is_empty();
+                self.pending_drops.push(path);
+                if first {
+                    return Task::perform(
+                        blocking(|| std::thread::sleep(DROP_BATCH_WINDOW)),
+                        |()| Message::FlushDrops,
+                    );
+                }
+            }
+            Message::FlushDrops => {
+                let drops = std::mem::take(&mut self.pending_drops);
+                if !drops.is_empty() {
+                    return self.start_import(drops, false);
+                }
+            }
+
             Message::SectionSelected(section) => {
                 self.section = section;
-                Task::none()
-            }
-            Message::LibraryViewSelected(view) => {
-                self.library_view = view;
-                Task::none()
+                self.menu = None;
+                self.reload();
             }
             Message::SearchChanged(query) => {
                 self.search = query;
-                Task::none()
+                self.reload();
             }
-            Message::FocusSearch => iced::widget::operation::focus(SEARCH_ID),
-            Message::WindowFocusChanged(focused) => {
-                self.window_focused = focused;
-                Task::none()
+            Message::FocusSearch => return iced::widget::operation::focus(SEARCH_ID),
+            Message::LibraryViewSelected(view) => {
+                self.settings.view = view;
+                self.save_settings();
             }
-            Message::DragWindow => window::latest().and_then(window::drag),
-            Message::ToggleMaximize => window::latest().and_then(window::toggle_maximize),
-            Message::TrafficLight(light) => window::latest().and_then(move |id| match light {
-                TrafficLight::Close => window::close(id),
-                TrafficLight::Minimize => window::minimize(id, true),
-                TrafficLight::Zoom => window::toggle_maximize(id),
-            }),
-            Message::Resize(direction) => {
-                window::latest().and_then(move |id| window::drag_resize(id, direction))
+            Message::ToggleMenu(menu) => {
+                self.menu = (self.menu != Some(menu)).then_some(menu);
+            }
+            Message::SortSelected(sort) => {
+                self.settings.sort = sort;
+                self.menu = None;
+                self.save_settings();
+                self.reload();
+            }
+            Message::Dismiss => {
+                if self.menu.take().is_none() {
+                    self.sheet = None;
+                }
+            }
+
+            Message::AddFiles => {
+                self.menu = None;
+                return Task::perform(
+                    rfd::AsyncFileDialog::new()
+                        .set_title("Add to Library")
+                        .add_filter("Books, PDFs and Audiobooks", &EXTENSIONS)
+                        .pick_files(),
+                    |files| {
+                        Message::PathsChosen(
+                            files
+                                .unwrap_or_default()
+                                .iter()
+                                .map(|f| f.path().to_path_buf())
+                                .collect(),
+                        )
+                    },
+                );
+            }
+            Message::AddFolder => {
+                self.menu = None;
+                return Task::perform(
+                    rfd::AsyncFileDialog::new()
+                        .set_title("Add Folder to Library")
+                        .pick_folder(),
+                    |folder| {
+                        Message::PathsChosen(
+                            folder.map(|f| f.path().to_path_buf()).into_iter().collect(),
+                        )
+                    },
+                );
+            }
+            Message::PathsChosen(paths) => {
+                if !paths.is_empty() {
+                    return self.start_import(paths, false);
+                }
+            }
+            Message::WatchedFiles(paths) => {
+                if !paths.is_empty() {
+                    return self.start_import(paths, true);
+                }
+            }
+            Message::ImportFinished(report, quiet) => {
+                self.importing = self.importing.saturating_sub(1);
+                let report = self.insert_imported(&report);
+                self.reload();
+                let worth_telling = !report.books.is_empty()
+                    || !report.failures.is_empty()
+                    || (!quiet && !report.duplicates.is_empty());
+                if worth_telling {
+                    return self.show_toast(report.summary());
+                }
+            }
+            Message::ToastExpired(id) => {
+                if self.toast.as_ref().is_some_and(|(t, _)| *t == id) {
+                    self.toast = None;
+                }
+            }
+
+            Message::ShowInfo(id) => {
+                if let Ok(library) = &self.library
+                    && let Ok(Some(book)) = library.book(id)
+                {
+                    self.sheet = Some(Sheet::Info {
+                        collections: library.collections_of(id).unwrap_or_default(),
+                        book: Box::new(book),
+                        confirm_remove: false,
+                    });
+                }
+            }
+            Message::SetWantToRead(value) => {
+                if let Some(id) = self.info_book_id() {
+                    self.mutate(|l| l.set_want_to_read(id, value));
+                    self.refresh_info_sheet();
+                }
+            }
+            Message::SetFinished(value) => {
+                if let Some(id) = self.info_book_id() {
+                    self.mutate(|l| l.set_finished(id, value));
+                    self.refresh_info_sheet();
+                }
+            }
+            Message::SetInCollection(collection, value) => {
+                if let Some(id) = self.info_book_id() {
+                    self.mutate(|l| {
+                        if value {
+                            l.add_to_collection(collection, id)
+                        } else {
+                            l.remove_from_collection(collection, id)
+                        }
+                    });
+                    self.refresh_info_sheet();
+                }
+            }
+            Message::RequestRemove(confirm) => {
+                if let Some(Sheet::Info { confirm_remove, .. }) = &mut self.sheet {
+                    *confirm_remove = confirm;
+                }
+            }
+            Message::ConfirmRemove => {
+                if let Some(id) = self.info_book_id() {
+                    let paths = self.paths.clone();
+                    self.mutate(|l| {
+                        if let Some(book) = l.remove(id)? {
+                            import::delete_owned_files(&book, &paths);
+                        }
+                        Ok(())
+                    });
+                    self.sheet = None;
+                }
+            }
+
+            Message::NewCollection => {
+                self.sheet = Some(Sheet::Collection {
+                    id: None,
+                    name: String::new(),
+                });
+                return iced::widget::operation::focus(COLLECTION_NAME_ID);
+            }
+            Message::EditCollection(id) => {
+                if let Some(c) = self.collections.iter().find(|c| c.id == id) {
+                    self.sheet = Some(Sheet::Collection {
+                        id: Some(id),
+                        name: c.name.clone(),
+                    });
+                    return iced::widget::operation::focus(COLLECTION_NAME_ID);
+                }
+            }
+            Message::CollectionNameChanged(value) => {
+                if let Some(Sheet::Collection { name, .. }) = &mut self.sheet {
+                    *name = value;
+                }
+            }
+            Message::SaveCollection => {
+                if let Some(Sheet::Collection { id, name }) = self.sheet.clone()
+                    && !name.trim().is_empty()
+                {
+                    let mut created = None;
+                    self.mutate(|l| {
+                        if let Some(id) = id {
+                            l.rename_collection(id, &name)
+                        } else {
+                            created = Some(l.create_collection(&name)?.id);
+                            Ok(())
+                        }
+                    });
+                    self.sheet = None;
+                    if let Some(id) = created {
+                        self.section = Section::Collection(id);
+                        self.reload();
+                    }
+                }
+            }
+            Message::DeleteCollection(id) => {
+                self.mutate(|l| l.delete_collection(id));
+                self.sheet = None;
+            }
+
+            Message::OpenSettings => {
+                self.menu = None;
+                self.sheet = Some(Sheet::Settings);
+            }
+            Message::SetCopyToLibrary(value) => {
+                self.settings.copy_to_library = value;
+                self.save_settings();
+            }
+            Message::ChooseWatchFolder => {
+                return Task::perform(
+                    rfd::AsyncFileDialog::new()
+                        .set_title("Choose Auto-Import Folder")
+                        .pick_folder(),
+                    |folder| Message::WatchFolderChosen(folder.map(|f| f.path().to_path_buf())),
+                );
+            }
+            Message::WatchFolderChosen(folder) => {
+                // `None` means the dialog was cancelled: keep the current folder.
+                if folder.is_some() {
+                    self.settings.watch_folder = folder;
+                    self.save_settings();
+                }
+            }
+            Message::ClearWatchFolder => {
+                self.settings.watch_folder = None;
+                self.save_settings();
             }
         }
+        Task::none()
     }
 
-    /// Subscriptions: system appearance, window focus and keyboard shortcuts.
-    #[allow(clippy::unused_self)]
+    /// Subscriptions: appearance, window events, keyboard shortcuts and the watch folder.
     pub fn subscription(&self) -> Subscription<Message> {
-        Subscription::batch([
+        let mut subscriptions = vec![
             system::theme_changes().map(Message::AppearanceChanged),
             window::events().filter_map(|(_id, event)| match event {
                 window::Event::Focused => Some(Message::WindowFocusChanged(true)),
                 window::Event::Unfocused => Some(Message::WindowFocusChanged(false)),
+                window::Event::FileHovered(_) => Some(Message::FileHovered),
+                window::Event::FilesHoveredLeft => Some(Message::FileHoverLeft),
+                window::Event::FileDropped(path) => Some(Message::FileDropped(path)),
                 _ => None,
             }),
             keyboard::listen().filter_map(shortcut),
-        ])
-    }
-
-    /// Renders the main window.
-    pub fn view(&self) -> Element<'_, Message> {
-        let body = row![self.sidebar(), separator(true), self.content()];
-
-        if has_native_traffic_lights() {
-            body.into()
-        } else {
-            resize_frame(body, Message::Resize)
+        ];
+        if let Some(folder) = &self.settings.watch_folder {
+            subscriptions.push(watch::files(folder.clone()).map(Message::WatchedFiles));
         }
+        Subscription::batch(subscriptions)
     }
 
-    fn sidebar(&self) -> Element<'_, Message> {
-        let title_bar: Element<'_, Message> = if has_native_traffic_lights() {
-            space()
-                .height(metrics::TOOLBAR_HEIGHT)
-                .width(Length::Fill)
-                .into()
-        } else {
-            container(traffic_lights(self.window_focused, Message::TrafficLight))
-                .height(metrics::TOOLBAR_HEIGHT)
-                .width(Length::Fill)
-                .padding([0, 20])
-                .align_y(iced::Alignment::Center)
-                .into()
-        };
-
-        let mut items: Column<'_, Message> = column![
-            draggable(title_bar),
-            container(search_field(
-                SEARCH_ID,
-                "Search",
-                &self.search,
-                Message::SearchChanged
-            ))
-            .padding([0, 2]),
-            iced::widget::space().height(10),
-            self.sidebar_entry(Section::Home),
-            sidebar_section("Library"),
-        ]
-        .spacing(2)
-        .padding([0, 10]);
-
-        for section in Section::LIBRARY {
-            items = items.push(self.sidebar_entry(section));
-        }
-
-        sidebar(items, translucent())
-    }
-
-    fn sidebar_entry(&self, section: Section) -> Element<'_, Message> {
-        sidebar_item(
-            section.icon(),
-            section.title(),
-            self.section == section,
-            Message::SectionSelected(section),
-        )
-    }
-
-    fn content(&self) -> Element<'_, Message> {
-        let trailing: Element<'_, Message> = if self.section.is_library() {
-            row![
-                segmented(
-                    &[
-                        (LibraryView::Grid, Icon::Grid),
-                        (LibraryView::List, Icon::List)
-                    ],
-                    self.library_view,
-                    Message::LibraryViewSelected,
-                ),
-                // Sorting arrives with the library in 0.2.0.
-                toolbar_button(Icon::Sort, None),
-            ]
-            .spacing(10)
-            .align_y(iced::Alignment::Center)
-            .into()
-        } else {
-            space().into()
-        };
-
-        let copy = self.section.empty();
-
-        container(column![
-            draggable(toolbar(self.section.title(), trailing)),
-            empty_state(copy.icon, copy.title, copy.message, None),
-        ])
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(|theme: &Theme| container::Style {
-            background: Some(Background::Color(tokens(theme).content)),
-            ..container::Style::default()
-        })
-        .into()
+    /// The reason the library could not be opened, if it could not.
+    pub fn library_error(&self) -> Option<&str> {
+        self.library.as_ref().err().map(String::as_str)
     }
 }
 
-/// Makes an area of the title bar drag the window; double-click zooms it.
-fn draggable<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    mouse_area(content)
-        .on_press(Message::DragWindow)
-        .on_double_click(Message::ToggleMaximize)
-        .into()
-}
-
-/// Maps global keyboard shortcuts (⌘ on macOS, Ctrl elsewhere) to messages.
+/// Maps keyboard shortcuts (⌘ on macOS, Ctrl elsewhere) to messages.
 fn shortcut(event: keyboard::Event) -> Option<Message> {
     let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
         return None;
     };
+
+    if key == keyboard::Key::Named(keyboard::key::Named::Escape) {
+        return Some(Message::Dismiss);
+    }
     if !modifiers.command() {
         return None;
     }
 
     match key.as_ref() {
         keyboard::Key::Character("f") => Some(Message::FocusSearch),
+        keyboard::Key::Character(",") => Some(Message::OpenSettings),
+        keyboard::Key::Character("a" | "A") if modifiers.shift() => Some(Message::AddFiles),
         keyboard::Key::Character("0") => Some(Message::SectionSelected(Section::Home)),
         keyboard::Key::Character(digit) => digit
             .parse::<usize>()
@@ -301,6 +689,12 @@ mod tests {
         }
     }
 
+    fn app() -> (tempfile::TempDir, Folio) {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = Folio::with_paths(AppPaths::rooted(dir.path()));
+        (dir, app)
+    }
+
     #[test]
     fn command_digit_selects_library_section() {
         assert!(matches!(
@@ -312,6 +706,10 @@ mod tests {
             Some(Message::SectionSelected(Section::Home))
         ));
         assert!(shortcut(press("9", command())).is_none());
+        assert!(matches!(
+            shortcut(press("A", command() | Modifiers::SHIFT)),
+            Some(Message::AddFiles)
+        ));
     }
 
     #[test]
@@ -321,8 +719,91 @@ mod tests {
 
     #[test]
     fn selecting_a_section_updates_title() {
-        let (mut app, _) = Folio::new();
+        let (_dir, mut app) = app();
         let _ = app.update(Message::SectionSelected(Section::Pdfs));
         assert_eq!(app.title(), "Folio — PDFs");
+    }
+
+    #[test]
+    fn collections_can_be_created_renamed_and_deleted() {
+        let (_dir, mut app) = app();
+        let _ = app.update(Message::NewCollection);
+        let _ = app.update(Message::CollectionNameChanged("Sci-Fi".into()));
+        let _ = app.update(Message::SaveCollection);
+        assert_eq!(app.collections.len(), 1);
+        let id = app.collections[0].id;
+        assert_eq!(app.section, Section::Collection(id));
+        assert_eq!(app.section_title(), "Sci-Fi");
+
+        let _ = app.update(Message::EditCollection(id));
+        let _ = app.update(Message::CollectionNameChanged("Space".into()));
+        let _ = app.update(Message::SaveCollection);
+        assert_eq!(app.section_title(), "Space");
+
+        let _ = app.update(Message::DeleteCollection(id));
+        assert_eq!(app.collections, [] as [folio_core::Collection; 0]);
+        assert_eq!(app.section, Section::All);
+    }
+
+    #[test]
+    fn blank_collection_names_are_ignored() {
+        let (_dir, mut app) = app();
+        let _ = app.update(Message::NewCollection);
+        let _ = app.update(Message::CollectionNameChanged("   ".into()));
+        let _ = app.update(Message::SaveCollection);
+        assert_eq!(app.collections, [] as [folio_core::Collection; 0]);
+        assert!(app.sheet.is_some());
+    }
+
+    #[test]
+    fn sort_and_view_are_persisted() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::rooted(dir.path());
+        let (mut app, _) = Folio::with_paths(paths.clone());
+        let _ = app.update(Message::SortSelected(Sort::Author));
+        let _ = app.update(Message::LibraryViewSelected(LibraryView::List));
+
+        let (reopened, _) = Folio::with_paths(paths);
+        assert_eq!(reopened.settings.sort, Sort::Author);
+        assert_eq!(reopened.settings.view, LibraryView::List);
+    }
+
+    #[test]
+    fn escape_closes_menu_before_sheet() {
+        let (_dir, mut app) = app();
+        let _ = app.update(Message::OpenSettings);
+        let _ = app.update(Message::ToggleMenu(Menu::Sort));
+        let _ = app.update(Message::Dismiss);
+        assert!(app.menu.is_none() && app.sheet.is_some());
+        let _ = app.update(Message::Dismiss);
+        assert!(app.sheet.is_none());
+    }
+
+    #[test]
+    fn racing_imports_of_the_same_file_add_it_once() {
+        let (dir, mut app) = app();
+        let file = dir.path().join("scan.pdf");
+        std::fs::write(&file, b"%PDF-1.7 test").unwrap();
+        let none = HashSet::new();
+        let first = import::import(std::slice::from_ref(&file), &none, &app.paths, true);
+        let second = import::import(std::slice::from_ref(&file), &none, &app.paths, true);
+        let loser_copy = second.books[0].path.clone();
+
+        let _ = app.update(Message::ImportFinished(Arc::new(first), true));
+        let _ = app.update(Message::ImportFinished(Arc::new(second), true));
+
+        assert_eq!(app.books.len(), 1);
+        assert!(!loser_copy.exists(), "the duplicate copy must be cleaned up");
+        assert!(app.toast.as_ref().is_some_and(|(_, t)| t == "Added 1 item"));
+    }
+
+    #[test]
+    fn cancelled_folder_dialog_keeps_watch_folder() {
+        let (_dir, mut app) = app();
+        let _ = app.update(Message::WatchFolderChosen(Some("/books".into())));
+        let _ = app.update(Message::WatchFolderChosen(None));
+        assert_eq!(app.settings.watch_folder, Some("/books".into()));
+        let _ = app.update(Message::ClearWatchFolder);
+        assert_eq!(app.settings.watch_folder, None);
     }
 }

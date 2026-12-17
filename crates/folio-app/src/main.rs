@@ -4,6 +4,8 @@
 
 mod app;
 mod section;
+mod view;
+mod watch;
 
 use app::Folio;
 use tracing_subscriber::EnvFilter;

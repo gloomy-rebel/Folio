@@ -14,10 +14,17 @@ path = "src/main.rs"
 
 [dependencies]
 folio-aqua.workspace = true
+folio-core.workspace = true
+notify.workspace = true
+rfd.workspace = true
+time.workspace = true
 iced.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

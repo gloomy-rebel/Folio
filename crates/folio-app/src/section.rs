@@ -1,11 +1,12 @@
 //! The sidebar destinations of the main window.
 
 use folio_aqua::Icon;
+use folio_core::{CollectionId, Filter};
 
 /// A sidebar destination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Section {
-    /// Continue reading, goals, recently added.
+    /// Recently added and, later, continue reading and goals.
     Home,
     /// Every item in the library.
     #[default]
@@ -22,6 +23,8 @@ pub enum Section {
     Pdfs,
     /// Items that have never been opened.
     Unread,
+    /// A user collection.
+    Collection(CollectionId),
 }
 
 /// Copy shown when a section has no items.
@@ -44,7 +47,7 @@ impl Section {
         Section::Unread,
     ];
 
-    /// Name shown in the sidebar and the toolbar title.
+    /// Name shown in the sidebar and the toolbar title (collections use their own name).
     pub const fn title(self) -> &'static str {
         match self {
             Section::Home => "Home",
@@ -55,6 +58,7 @@ impl Section {
             Section::Audiobooks => "Audiobooks",
             Section::Pdfs => "PDFs",
             Section::Unread => "Unread",
+            Section::Collection(_) => "Collection",
         }
     }
 
@@ -69,10 +73,25 @@ impl Section {
             Section::Audiobooks => Icon::Headphones,
             Section::Pdfs => Icon::Document,
             Section::Unread => Icon::OpenBook,
+            Section::Collection(_) => Icon::List,
         }
     }
 
-    /// Whether the section shows library items (and therefore view controls).
+    /// The library query behind the section.
+    pub const fn filter(self) -> Filter {
+        match self {
+            Section::Home | Section::All => Filter::All,
+            Section::WantToRead => Filter::WantToRead,
+            Section::Finished => Filter::Finished,
+            Section::Books => Filter::Books,
+            Section::Audiobooks => Filter::Audiobooks,
+            Section::Pdfs => Filter::Pdfs,
+            Section::Unread => Filter::Unread,
+            Section::Collection(id) => Filter::Collection(id),
+        }
+    }
+
+    /// Whether the section shows library items with view and sort controls.
     pub const fn is_library(self) -> bool {
         !matches!(self, Section::Home)
     }
@@ -81,12 +100,12 @@ impl Section {
     pub const fn empty(self) -> EmptyCopy {
         let (title, message) = match self {
             Section::Home => (
-                "Nothing to Continue Yet",
-                "Books you start reading show up here, so you can pick up right where you left off.",
+                "Welcome to Folio",
+                "Add EPUB books, PDFs and audiobooks with the + button or by dropping files on this window.",
             ),
             Section::All => (
                 "Your Library Is Empty",
-                "EPUB books, PDFs and audiobooks you add to Folio will appear here.",
+                "Add EPUB books, PDFs and audiobooks with the + button or by dropping files on this window.",
             ),
             Section::WantToRead => (
                 "Nothing on Your List",
@@ -105,6 +124,10 @@ impl Section {
             Section::Unread => (
                 "Nothing Unread",
                 "Books and audiobooks you haven't opened yet will appear here.",
+            ),
+            Section::Collection(_) => (
+                "This Collection Is Empty",
+                "Right-click a book and tick this collection to add it here.",
             ),
         };
         EmptyCopy {
@@ -128,9 +151,21 @@ mod tests {
 
     #[test]
     fn every_section_has_copy() {
-        for s in Section::LIBRARY.into_iter().chain([Section::Home]) {
+        let collection = Section::Collection(CollectionId::new());
+        for s in Section::LIBRARY
+            .into_iter()
+            .chain([Section::Home, collection])
+        {
             let copy = s.empty();
             assert!(!copy.title.is_empty() && !copy.message.is_empty());
         }
+    }
+
+    #[test]
+    fn sections_map_to_filters() {
+        let id = CollectionId::new();
+        assert_eq!(Section::Collection(id).filter(), Filter::Collection(id));
+        assert_eq!(Section::Pdfs.filter(), Filter::Pdfs);
+        assert_eq!(Section::Home.filter(), Filter::All);
     }
 }
