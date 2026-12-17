@@ -5,7 +5,7 @@
 
 | | |
 |---|---|
-| **Status** | Planning — awaiting approval |
+| **Status** | Approved 2026-12-17 — 0.1.0 Foundation in progress |
 | **License** | MIT |
 | **Versioning** | Semantic Versioning 2.0.0 |
 | **Commits** | Conventional Commits 1.0.0 |
@@ -33,7 +33,7 @@
 |---|---|
 | Apple Book Store, Apple Account, iCloud sync | Proprietary services with no public API |
 | FairPlay-protected books / audiobooks | DRM; cannot and will not be circumvented |
-| Apple trademarks, icons, SF Symbols, SF Pro font | Licensing — Folio uses its own artwork, Lucide icons and OFL fonts. The *style* is replicated, not Apple's assets |
+| Apple trademarks, icons, SF Symbols, SF Pro font | Licensing — Folio uses its own artwork and icons and OFL fonts. The *style* is replicated, not Apple's assets |
 | Mobile platforms | Desktop only for 1.0 |
 
 ---
@@ -82,7 +82,7 @@ folio/
 │   ├── folio-aqua/            # macOS-style widget kit & theme for iced (reusable)
 │   ├── folio-audio/           # playback engine (decode, chapters, speed, sleep timer)
 │   └── folio-app/             # the binary: windows, menus, screens, state machine
-├── assets/                    # logo, icons (Lucide subset), bundled OFL fonts
+├── assets/                    # logo, bundled OFL fonts
 ├── docs/                      # architecture notes, ADRs
 └── xtask/                     # build/release helpers (bundle, icons, licenses)
 ```
@@ -219,7 +219,7 @@ they are added. `cargo-deny` enforces the license allowlist
 |---|---|---|
 | Inter | UI font on Windows/Linux | OFL-1.1 |
 | Literata, Source Serif 4, Charis SIL, Atkinson Hyperlegible, Iosevka Aile | Reading fonts | OFL-1.1 |
-| Lucide icons (subset) | Toolbar & sidebar icons | ISC |
+| Folio line icons (drawn for the project, `folio-aqua::icon`) | Toolbar & sidebar icons | MIT |
 | PDFium prebuilt binaries | PDF engine | BSD-3-Clause / Apache-2.0 |
 
 A generated `THIRD_PARTY_LICENSES.md` ships with every release.

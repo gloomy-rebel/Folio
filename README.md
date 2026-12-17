@@ -21,8 +21,9 @@ The calm, familiar feel of macOS Books — on macOS, Windows and Linux. Written 
 ---
 
 > [!NOTE]
-> Folio is in the **planning stage**. The features below describe the 1.0 target;
-> see the [roadmap](#roadmap) for what ships when.
+> Folio is in **early development**. Version 0.1.0 delivers the foundation: the
+> macOS-style widget kit and the main window. The features below describe the 1.0
+> target; see the [roadmap](#roadmap) for what ships when.
 
 ## Why Folio?
 
@@ -155,7 +156,7 @@ Releases follow [Semantic Versioning](https://semver.org); the changelog is gene
 ## License
 
 Folio is released under the [MIT License](LICENSE).
-Bundled fonts are licensed under the SIL Open Font License 1.1 and icons under the ISC License.
+Bundled fonts are licensed under the SIL Open Font License 1.1.
 
 ---
 
