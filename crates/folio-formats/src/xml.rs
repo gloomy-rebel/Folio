@@ -18,6 +18,8 @@ pub struct Element {
     pub children: Vec<Element>,
     /// Concatenated text content directly inside this element.
     pub text: String,
+    /// All text inside this element, including descendants, in document order.
+    pub deep_text: String,
 }
 
 impl Element {
@@ -47,6 +49,16 @@ impl Element {
             stack.extend(e.children.iter().rev());
         }
         out
+    }
+
+    /// All descendant text with whitespace collapsed, or `None` if blank.
+    pub fn trimmed_deep_text(&self) -> Option<String> {
+        let collapsed = self
+            .deep_text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        (!collapsed.is_empty()).then_some(collapsed)
     }
 
     /// Text content with whitespace collapsed, or `None` if blank.
@@ -100,17 +112,22 @@ pub fn parse(xml: &str) -> Result<Element, Error> {
                     return Err(Error::Xml("unbalanced end tag".into()));
                 };
                 if let Some(parent) = stack.last_mut() {
+                    parent.deep_text.push_str(&done.deep_text);
                     parent.children.push(done);
                 }
             }
             Event::Text(text) => {
                 if let Some(current) = stack.last_mut() {
-                    current.text.push_str(&text.xml10_content());
+                    let content = text.xml10_content();
+                    current.text.push_str(&content);
+                    current.deep_text.push_str(&content);
                 }
             }
             Event::CData(data) => {
                 if let Some(current) = stack.last_mut() {
-                    current.text.push_str(&data.xml10_content());
+                    let content = data.xml10_content();
+                    current.text.push_str(&content);
+                    current.deep_text.push_str(&content);
                 }
             }
             Event::GeneralRef(reference) => {
@@ -127,6 +144,7 @@ pub fn parse(xml: &str) -> Result<Element, Error> {
                 };
                 if let (Some(current), Some(resolved)) = (stack.last_mut(), resolved) {
                     current.text.push_str(&resolved);
+                    current.deep_text.push_str(&resolved);
                 }
             }
             Event::Eof => break,
@@ -174,6 +192,15 @@ mod tests {
         assert_eq!(creator.attr("role"), Some("aut"));
         assert_eq!(creator.trimmed_text().as_deref(), Some("Jane Austen — ed."));
         assert_eq!(root.descendants("meta").len(), 1);
+    }
+
+    #[test]
+    fn deep_text_keeps_document_order() {
+        let root = parse("<a>Chapter <b>1</b>: Intro</a>").unwrap();
+        assert_eq!(
+            root.trimmed_deep_text().as_deref(),
+            Some("Chapter 1: Intro")
+        );
     }
 
     #[test]
