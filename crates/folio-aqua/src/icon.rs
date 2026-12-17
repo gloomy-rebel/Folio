@@ -29,11 +29,13 @@ pub enum Icon {
     ChevronDown,
     Gear,
     Folder,
+    ChevronLeft,
+    ChevronRight,
 }
 
 impl Icon {
     /// Every icon, for galleries and tests.
-    pub const ALL: [Icon; 17] = [
+    pub const ALL: [Icon; 19] = [
         Icon::Home,
         Icon::Library,
         Icon::Bookmark,
@@ -51,6 +53,8 @@ impl Icon {
         Icon::ChevronDown,
         Icon::Gear,
         Icon::Folder,
+        Icon::ChevronLeft,
+        Icon::ChevronRight,
     ];
 
     /// The SVG path data of the icon.
@@ -97,6 +101,8 @@ impl Icon {
                 r#"<path d="M7.5 4v16M4 7.5 7.5 4 11 7.5M16.5 20V4M13 16.5l3.5 3.5 3.5-3.5"/>"#
             }
             Icon::ChevronDown => r#"<path d="m6.5 9.5 5.5 5.5 5.5-5.5"/>"#,
+            Icon::ChevronLeft => r#"<path d="m14.5 5.5-6.5 6.5 6.5 6.5"/>"#,
+            Icon::ChevronRight => r#"<path d="m9.5 5.5 6.5 6.5-6.5 6.5"/>"#,
             Icon::Gear => {
                 r#"<circle cx="12" cy="12" r="3"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/><circle cx="12" cy="12" r="6.5"/>"#
             }

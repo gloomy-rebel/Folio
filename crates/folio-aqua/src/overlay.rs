@@ -7,7 +7,8 @@ use crate::icon::{Icon, icon};
 use crate::theme::{tokens, ui_font};
 use crate::tokens::{radius, text_size};
 
-fn panel_style(theme: &Theme) -> container::Style {
+/// The style of floating panels: menus, popovers and sheets.
+pub fn panel_style(theme: &Theme) -> container::Style {
     let t = tokens(theme);
     container::Style {
         background: Some(Background::Color(if t.is_dark {
@@ -82,6 +83,35 @@ pub fn pull_down<'a, Message: Clone + 'a>(
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .align_x(Alignment::End)
+                    .align_y(Alignment::Start)
+                    .padding(offset)
+            )
+            .on_press(on_dismiss)
+        )
+    ]
+    .into()
+}
+
+/// Shows a popover `panel` above `base`, aligned to the left (`Alignment::Start`) or
+/// right (`Alignment::End`) edge with `offset` padding. Clicking elsewhere emits
+/// `on_dismiss`.
+pub fn popover<'a, Message: Clone + 'a>(
+    base: impl Into<Element<'a, Message>>,
+    panel: impl Into<Element<'a, Message>>,
+    align: Alignment,
+    offset: Padding,
+    on_dismiss: Message,
+) -> Element<'a, Message> {
+    let panel = container(panel).padding(12).style(panel_style);
+
+    stack![
+        base.into(),
+        opaque(
+            mouse_area(
+                container(opaque(panel))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(align)
                     .align_y(Alignment::Start)
                     .padding(offset)
             )
