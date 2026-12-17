@@ -14,13 +14,16 @@ publish = false
 folio-aqua = { path = "crates/folio-aqua" }
 folio-core = { path = "crates/folio-core" }
 folio-formats = { path = "crates/folio-formats" }
+folio-layout = { path = "crates/folio-layout" }
 iced = { version = "0.14", features = ["svg", "image", "advanced", "tokio"] }
 anyhow = "1"
 blake3 = "1.8"
 directories = "6"
+html5ever = "0.40"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
 lofty = "0.26"
 notify = "9"
+markup5ever_rcdom = "0.40.1"
 quick-xml = "0.42"
 rfd = "0.18"
 rusqlite = { version = "0.44", features = ["bundled"] }

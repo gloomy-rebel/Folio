@@ -1,0 +1,22 @@
+[package]
+name = "folio-layout"
+description = "XHTML and CSS to paginated, styled text for the Folio reader"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+folio-formats.workspace = true
+html5ever.workspace = true
+iced.workspace = true
+image.workspace = true
+markup5ever_rcdom.workspace = true
+quick-xml.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true
