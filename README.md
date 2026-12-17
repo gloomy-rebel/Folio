@@ -14,16 +14,20 @@ The calm, familiar feel of macOS Books — on macOS, Windows and Linux. Written 
 [![Conventional Commits](https://img.shields.io/badge/Conventional%20Commits-1.0.0-FE5196.svg)](https://www.conventionalcommits.org)
 [![SemVer](https://img.shields.io/badge/SemVer-2.0.0-1F1863.svg)](https://semver.org)
 
-[Features](#features) · [Installation](#installation) · [Usage](#usage) · [Architecture](#architecture) · [Roadmap](#roadmap) · [Contributing](#contributing)
+[Features](#features) · [Screenshots](#screenshots) · [Installation](#installation) · [Usage](#usage) · [Architecture](#architecture) · [Roadmap](#roadmap) · [Contributing](#contributing)
+
+<br>
+
+<img src="docs/screenshots/library-grid.png" alt="Folio's library in grid view: a sidebar with Home, Library sections and collections next to a grid of book covers" width="100%">
 
 </div>
 
 ---
 
 > [!NOTE]
-> Folio is in **early development**. Version 0.3.0 adds the EPUB reader: paged and
+> Folio is in **early development**. Version 0.3 adds the EPUB reader: paged and
 > scrolling views, two-page spreads, themes, typography and a table of contents, on top
-> of the 0.2.0 library. The features below describe the 1.0 target; see the
+> of the 0.2 library. On macOS you can [build Folio.app](#build-a-macos-app) yourself. The features below describe the 1.0 target; see the
 > [roadmap](#roadmap) for what ships when.
 
 ## Why Folio?
@@ -63,6 +67,73 @@ The calm, familiar feel of macOS Books — on macOS, Windows and Linux. Written 
 ### ⌨️ Desktop-class
 - Full keyboard control and menus, multiple reader windows, full screen
 - Light & dark appearance, accessibility support, localization-ready
+
+## Screenshots
+
+<sub>Folio 0.3.1 on macOS in dark mode. The sample books are public-domain titles; books without
+cover art get a generated one, like <i>The Odyssey</i> below.</sub>
+
+### Library
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/home.png" alt="Home with a Continue Reading shelf above Recently Added"></td>
+    <td width="50%"><img src="docs/screenshots/library-list.png" alt="The library as a list with covers, authors, kind and reading status"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Home</b> — pick up where you left off</td>
+    <td align="center"><b>List view</b> — title, author, kind and progress at a glance</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/search.png" alt="Search results for 'the' in the library"></td>
+    <td><img src="docs/screenshots/sort-menu.png" alt="The Sort By menu with Recent, Title and Author"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Instant search</b> across titles and authors</td>
+    <td align="center"><b>Sorting</b> by recent, title or author</td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="docs/screenshots/get-info.png" alt="The Get Info sheet with cover, details, Want to Read, Finished and collections"></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><b>Get Info</b> — mark a book Want to Read or Finished, file it in collections, or remove it</td>
+  </tr>
+</table>
+
+### Reading
+
+<table>
+  <tr>
+    <td colspan="2"><img src="docs/screenshots/reader-sepia.png" alt="A two-page spread in the Sepia theme opening on Chapter 4"></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><b>Two-page spread</b> with justified text, small caps, first-line indents and a progress slider</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/reader-white.png" alt="The reader in the White theme set in Palatino"></td>
+    <td width="50%"><img src="docs/screenshots/reader-night.png" alt="The reader in the Night theme at the start of Chapter 1"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>White</b> theme, set in Palatino</td>
+    <td align="center"><b>Night</b> theme for reading in the dark</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/appearance.png" alt="The Appearance panel with themes, text size, fonts, line spacing and layout switches"></td>
+    <td><img src="docs/screenshots/contents.png" alt="The table of contents with the current chapter highlighted"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Appearance</b> — six themes, fonts, size, spacing and layout</td>
+    <td align="center"><b>Contents</b> — jump to any chapter</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/reader-paper.png" alt="A two-page spread in the Paper theme"></td>
+    <td><img src="docs/screenshots/reader-scroll.png" alt="Scrolling view in the Paper theme"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Paper</b> theme, paged</td>
+    <td align="center"><b>Scrolling view</b> — one continuous column</td>
+  </tr>
+</table>
 
 ## Supported formats
 
