@@ -280,3 +280,138 @@ where
         })
         .into()
 }
+
+/// Style of a destructive push button (red label).
+pub fn destructive_button_style(theme: &Theme, status: button::Status) -> button::Style {
+    button::Style {
+        text_color: tokens(theme).traffic_close,
+        ..push_button_style(theme, status)
+    }
+}
+
+/// A push button whose action deletes or removes something.
+pub fn destructive_button<'a, Message: Clone + 'a>(
+    label: &'a str,
+    on_press: Option<Message>,
+) -> Element<'a, Message> {
+    button(text(label).size(text_size::BODY).font(ui_font()))
+        .padding([4, 14])
+        .on_press_maybe(on_press)
+        .style(destructive_button_style)
+        .into()
+}
+
+/// A bezeled single-line text field with an accent focus ring.
+pub fn text_field<'a, Message: Clone + 'a>(
+    id: impl Into<iced::widget::Id>,
+    placeholder: &'a str,
+    value: &'a str,
+    on_input: impl Fn(String) -> Message + 'a,
+    on_submit: Message,
+) -> Element<'a, Message> {
+    text_input(placeholder, value)
+        .id(id)
+        .on_input(on_input)
+        .on_submit(on_submit)
+        .size(text_size::BODY)
+        .font(ui_font())
+        .padding([4, 7])
+        .style(|theme: &Theme, status| {
+            let t = tokens(theme);
+            let focused = matches!(status, text_input::Status::Focused { .. });
+            text_input::Style {
+                background: Background::Color(t.control),
+                border: Border::default()
+                    .rounded(radius::CONTROL)
+                    .width(if focused { 2.0 } else { 0.5 })
+                    .color(if focused {
+                        iced::Color { a: 0.6, ..t.accent }
+                    } else {
+                        t.control_border
+                    }),
+                icon: t.secondary_label,
+                placeholder: t.tertiary_label,
+                value: t.label,
+                selection: iced::Color { a: 0.3, ..t.accent },
+            }
+        })
+        .into()
+}
+
+/// A macOS switch with a leading label.
+pub fn switch<'a, Message: Clone + 'a>(
+    label: &'a str,
+    is_on: bool,
+    on_toggle: impl Fn(bool) -> Message + 'a,
+) -> Element<'a, Message> {
+    use iced::widget::toggler;
+
+    row![
+        text(label)
+            .size(text_size::BODY)
+            .font(ui_font())
+            .width(Length::Fill)
+            .style(|theme: &Theme| text::Style {
+                color: Some(tokens(theme).label),
+            }),
+        toggler(is_on)
+            .on_toggle(on_toggle)
+            .size(20)
+            .style(|theme: &Theme, status| {
+                let t = tokens(theme);
+                let on = match status {
+                    toggler::Status::Active { is_toggled }
+                    | toggler::Status::Hovered { is_toggled }
+                    | toggler::Status::Disabled { is_toggled } => is_toggled,
+                };
+                toggler::Style {
+                    background: Background::Color(if on { t.accent } else { t.recessed }),
+                    background_border_width: 0.5,
+                    background_border_color: t.control_border,
+                    foreground: Background::Color(iced::Color::WHITE),
+                    foreground_border_width: 0.5,
+                    foreground_border_color: iced::Color::from_rgba8(0, 0, 0, 0.1),
+                    text_color: None,
+                    border_radius: None,
+                    padding_ratio: 0.08,
+                }
+            })
+    ]
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// A macOS checkbox with a trailing label.
+pub fn check<'a, Message: Clone + 'a>(
+    label: &'a str,
+    is_checked: bool,
+    on_toggle: impl Fn(bool) -> Message + 'a,
+) -> Element<'a, Message> {
+    use iced::widget::checkbox;
+
+    checkbox(is_checked)
+        .label(label)
+        .on_toggle(on_toggle)
+        .size(14)
+        .spacing(8)
+        .text_size(text_size::BODY)
+        .font(ui_font())
+        .style(|theme: &Theme, status| {
+            let t = tokens(theme);
+            let checked = match status {
+                checkbox::Status::Active { is_checked }
+                | checkbox::Status::Hovered { is_checked }
+                | checkbox::Status::Disabled { is_checked } => is_checked,
+            };
+            checkbox::Style {
+                background: Background::Color(if checked { t.accent } else { t.control }),
+                icon_color: t.on_accent,
+                border: Border::default()
+                    .rounded(3.5)
+                    .width(if checked { 0.0 } else { 0.5 })
+                    .color(t.control_border),
+                text_color: Some(t.label),
+            }
+        })
+        .into()
+}

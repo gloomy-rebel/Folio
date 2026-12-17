@@ -1,0 +1,214 @@
+//! Floating surfaces: modal sheets, pull-down menus and toasts.
+
+use iced::widget::{button, column, container, mouse_area, opaque, row, space, stack, text};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Theme, Vector};
+
+use crate::icon::{Icon, icon};
+use crate::theme::{tokens, ui_font};
+use crate::tokens::{radius, text_size};
+
+fn panel_style(theme: &Theme) -> container::Style {
+    let t = tokens(theme);
+    container::Style {
+        background: Some(Background::Color(if t.is_dark {
+            Color::from_rgb8(44, 44, 47)
+        } else {
+            Color::from_rgb8(250, 250, 251)
+        })),
+        border: Border::default()
+            .rounded(radius::PANEL)
+            .width(0.5)
+            .color(if t.is_dark {
+                Color::from_rgba8(255, 255, 255, 0.12)
+            } else {
+                Color::from_rgba8(0, 0, 0, 0.12)
+            }),
+        shadow: Shadow {
+            color: Color { a: 0.3, ..t.shadow },
+            offset: Vector::new(0.0, 10.0),
+            blur_radius: 30.0,
+        },
+        ..container::Style::default()
+    }
+}
+
+/// Shows `sheet` centred above `base` on a dimmed backdrop.
+/// Clicking the backdrop emits `on_dismiss`.
+pub fn modal<'a, Message: Clone + 'a>(
+    base: impl Into<Element<'a, Message>>,
+    sheet: impl Into<Element<'a, Message>>,
+    on_dismiss: Message,
+) -> Element<'a, Message> {
+    let panel = container(sheet).padding(20).style(panel_style);
+
+    stack![
+        base.into(),
+        opaque(
+            mouse_area(
+                container(opaque(panel))
+                    .center(Length::Fill)
+                    .style(|theme: &Theme| container::Style {
+                        background: Some(Background::Color(Color {
+                            a: if tokens(theme).is_dark { 0.45 } else { 0.25 },
+                            ..Color::BLACK
+                        })),
+                        ..container::Style::default()
+                    })
+            )
+            .on_press(on_dismiss)
+        )
+    ]
+    .into()
+}
+
+/// Shows a pull-down `menu` near the top-right corner of `base`, `offset` pixels
+/// from the top and right edges. Clicking elsewhere emits `on_dismiss`.
+pub fn pull_down<'a, Message: Clone + 'a>(
+    base: impl Into<Element<'a, Message>>,
+    menu: impl Into<Element<'a, Message>>,
+    offset: Padding,
+    on_dismiss: Message,
+) -> Element<'a, Message> {
+    let panel = container(menu)
+        .padding(5)
+        .width(Length::Shrink)
+        .style(panel_style);
+
+    stack![
+        base.into(),
+        opaque(
+            mouse_area(
+                container(opaque(panel))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::End)
+                    .align_y(Alignment::Start)
+                    .padding(offset)
+            )
+            .on_press(on_dismiss)
+        )
+    ]
+    .into()
+}
+
+/// A menu entry with an optional check mark. `on_press` of `None` disables it.
+pub fn menu_item<'a, Message: Clone + 'a>(
+    label: &'a str,
+    checked: bool,
+    on_press: Option<Message>,
+) -> Element<'a, Message> {
+    let mark: Element<'a, Message> = if checked {
+        text("✓").size(text_size::BODY).font(ui_font()).into()
+    } else {
+        space().width(10).into()
+    };
+
+    button(
+        row![mark, text(label).size(text_size::BODY).font(ui_font())]
+            .spacing(8)
+            .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding([3, 10])
+    .on_press_maybe(on_press)
+    .style(|theme: &Theme, status| {
+        let t = tokens(theme);
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: hovered.then_some(Background::Color(t.accent)),
+            text_color: match status {
+                button::Status::Disabled => t.tertiary_label,
+                _ if hovered => t.on_accent,
+                _ => t.label,
+            },
+            border: Border::default().rounded(radius::CONTROL - 2.0),
+            ..button::Style::default()
+        }
+    })
+    .into()
+}
+
+/// A dimmed, non-interactive menu heading.
+pub fn menu_heading<'a, Message: 'a>(label: &'a str) -> Element<'a, Message> {
+    container(
+        text(label)
+            .size(text_size::CALLOUT)
+            .font(ui_font())
+            .style(|theme: &Theme| text::Style {
+                color: Some(tokens(theme).secondary_label),
+            }),
+    )
+    .padding([3, 10])
+    .into()
+}
+
+/// A floating, rounded notification at the bottom of `base`.
+pub fn toast<'a, Message: 'a>(
+    base: impl Into<Element<'a, Message>>,
+    message: &'a str,
+) -> Element<'a, Message> {
+    let pill = container(text(message).size(text_size::BODY).font(ui_font()).style(
+        |theme: &Theme| text::Style {
+            color: Some(tokens(theme).label),
+        },
+    ))
+    .padding([8, 16])
+    .style(|theme: &Theme| container::Style {
+        border: Border::default().rounded(18).width(0.5).color(Color {
+            a: 0.12,
+            ..tokens(theme).label
+        }),
+        ..panel_style(theme)
+    });
+
+    stack![
+        base.into(),
+        container(pill)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::End)
+            .padding(24)
+    ]
+    .into()
+}
+
+/// The highlight shown while files are dragged over the window.
+pub fn drop_target<'a, Message: 'a>(base: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    let badge = column![
+        icon(Icon::Plus, 40.0, Color::BLACK).style(|theme: &Theme, _| {
+            iced::widget::svg::Style {
+                color: Some(tokens(theme).accent),
+            }
+        }),
+        text("Drop to Add to Library")
+            .size(text_size::TITLE)
+            .font(ui_font())
+            .style(|theme: &Theme| text::Style {
+                color: Some(tokens(theme).accent),
+            }),
+    ]
+    .spacing(10)
+    .align_x(Alignment::Center);
+
+    stack![
+        base.into(),
+        container(badge)
+            .center(Length::Fill)
+            .style(|theme: &Theme| {
+                let t = tokens(theme);
+                container::Style {
+                    background: Some(Background::Color(Color {
+                        a: 0.08,
+                        ..t.accent
+                    })),
+                    border: Border::default()
+                        .rounded(radius::PANEL)
+                        .width(3.0)
+                        .color(t.accent),
+                    ..container::Style::default()
+                }
+            })
+    ]
+    .into()
+}

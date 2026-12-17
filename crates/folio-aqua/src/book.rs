@@ -45,10 +45,17 @@ pub fn cover_palette(title: &str) -> (Color, Color) {
 }
 
 /// A generated cover showing the title and author on a gradient.
-pub fn placeholder_cover<'a, Message: 'a>(title: &'a str, author: &'a str) -> Element<'a, Message> {
+///
+/// Text is omitted on covers narrower than 80 px (list rows).
+pub fn placeholder_cover<'a, Message: 'a>(
+    title: &'a str,
+    author: String,
+    width: f32,
+    height: f32,
+) -> Element<'a, Message> {
     let (top, bottom) = cover_palette(title);
 
-    container(
+    let content: Element<'a, Message> = if width >= 80.0 {
         column![
             text(title)
                 .size(15)
@@ -62,20 +69,103 @@ pub fn placeholder_cover<'a, Message: 'a>(title: &'a str, author: &'a str) -> El
                     ..Color::WHITE
                 }),
         ]
-        .spacing(6),
+        .spacing(6)
+        .into()
+    } else {
+        iced::widget::space().into()
+    };
+
+    container(content)
+        .padding(if width >= 80.0 { 14 } else { 0 })
+        .width(width)
+        .height(height)
+        .clip(true)
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(Background::Gradient(
+                gradient::Linear::new(std::f32::consts::PI)
+                    .add_stop(0.0, top)
+                    .add_stop(1.0, bottom)
+                    .into(),
+            )),
+            border: Border::default().rounded(radius::COVER),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// A cover thumbnail loaded from disk, sized for the grid and rounded.
+pub fn cover_image<'a, Message: 'a>(
+    path: &std::path::Path,
+    width: f32,
+    height: f32,
+) -> Element<'a, Message> {
+    iced::widget::image(path)
+        .width(width)
+        .height(height)
+        .content_fit(iced::ContentFit::Cover)
+        .border_radius(radius::COVER)
+        .into()
+}
+
+/// A library list row: small cover, title and author, kind and status columns.
+pub fn book_row<'a, Message: Clone + 'a>(
+    cover: impl Into<Element<'a, Message>>,
+    title: &'a str,
+    author: String,
+    kind: &'a str,
+    status: String,
+    selected: bool,
+    on_press: Message,
+) -> Element<'a, Message> {
+    let secondary = |content: String| {
+        text(content)
+            .size(text_size::CALLOUT)
+            .font(ui_font())
+            .wrapping(text::Wrapping::None)
+            .style(|theme: &Theme| text::Style {
+                color: Some(tokens(theme).secondary_label),
+            })
+    };
+
+    button(
+        iced::widget::row![
+            container(cover).width(28).height(42),
+            column![
+                text(title)
+                    .size(text_size::BODY)
+                    .font(ui_font_weight(font::Weight::Medium))
+                    .wrapping(text::Wrapping::None)
+                    .style(|theme: &Theme| text::Style {
+                        color: Some(tokens(theme).label),
+                    }),
+                secondary(author),
+            ]
+            .spacing(2)
+            .width(Length::FillPortion(5))
+            .clip(true),
+            secondary(kind.to_owned()).width(Length::FillPortion(1)),
+            secondary(status).width(Length::FillPortion(1)),
+        ]
+        .spacing(14)
+        .align_y(Alignment::Center),
     )
-    .padding(14)
-    .width(metrics::COVER_WIDTH)
-    .height(metrics::COVER_HEIGHT)
-    .style(move |_theme: &Theme| container::Style {
-        background: Some(Background::Gradient(
-            gradient::Linear::new(std::f32::consts::PI)
-                .add_stop(0.0, top)
-                .add_stop(1.0, bottom)
-                .into(),
-        )),
-        border: Border::default().rounded(radius::COVER),
-        ..container::Style::default()
+    .width(Length::Fill)
+    .padding([5, 12])
+    .on_press(on_press)
+    .style(move |theme: &Theme, status| {
+        let t = tokens(theme);
+        let background = if selected {
+            Some(t.selection)
+        } else if matches!(status, button::Status::Hovered) {
+            Some(t.hover)
+        } else {
+            None
+        };
+        button::Style {
+            background: background.map(Background::Color),
+            border: Border::default().rounded(radius::CONTROL),
+            ..button::Style::default()
+        }
     })
     .into()
 }
@@ -86,7 +176,7 @@ pub fn placeholder_cover<'a, Message: 'a>(title: &'a str, author: &'a str) -> El
 pub fn book_tile<'a, Message: Clone + 'a>(
     cover: impl Into<Element<'a, Message>>,
     title: &'a str,
-    author: &'a str,
+    author: String,
     progress: Option<f32>,
     on_press: Message,
 ) -> Element<'a, Message> {

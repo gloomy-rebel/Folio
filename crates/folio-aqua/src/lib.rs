@@ -9,12 +9,14 @@
 //! - [`controls`] — push buttons, toolbar buttons, search field, segmented control.
 //! - [`layout`] — sidebar, toolbar, separators, empty states.
 //! - [`book`] — book covers and library tiles.
+//! - [`overlay`] — modal sheets, pull-down menus, toasts and drop targets.
 //! - [`window`] — traffic lights and resize edges for self-drawn window chrome.
 
 pub mod book;
 pub mod controls;
 pub mod icon;
 pub mod layout;
+pub mod overlay;
 pub mod theme;
 pub mod tokens;
 pub mod window;
