@@ -12,8 +12,25 @@ publish = false
 
 [workspace.dependencies]
 folio-aqua = { path = "crates/folio-aqua" }
+folio-core = { path = "crates/folio-core" }
+folio-formats = { path = "crates/folio-formats" }
 iced = { version = "0.14", features = ["svg", "image", "advanced", "tokio"] }
 anyhow = "1"
+blake3 = "1.8"
+directories = "6"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
+lofty = "0.26"
+notify = "9"
+quick-xml = "0.42"
+rfd = "0.18"
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+tempfile = "3"
+thiserror = "2"
+time = { version = "0.3", features = ["serde"] }
+toml = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
@@ -29,6 +46,7 @@ must_use_candidate = "allow"
 missing_errors_doc = "allow"
 needless_pass_by_value = "allow"
 cast_precision_loss = "allow"
+assert_is_empty = "allow"
 
 [profile.release]
 lto = "thin"
