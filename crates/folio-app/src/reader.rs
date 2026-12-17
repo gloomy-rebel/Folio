@@ -1,0 +1,1317 @@
+//! Reader windows: one open EPUB each, paged or scrolling.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use folio_aqua::controls::{borderless_button_style, switch};
+use folio_aqua::icon::{Icon, icon};
+use folio_aqua::overlay::popover;
+use folio_aqua::theme::{tokens, ui_font, ui_font_weight};
+use folio_aqua::tokens::text_size;
+use folio_aqua::window::{TrafficLight, has_native_traffic_lights, resize_frame, traffic_lights};
+use folio_core::{Book, ReaderSettings, ReaderTheme, ReadingMode};
+use folio_layout::content::Link;
+use folio_layout::widget::{flow, page};
+use folio_layout::{ChapterLayout, Locator, Typography};
+use iced::futures::channel::mpsc;
+use iced::widget::{
+    Column, button, column, container, mouse_area, row, scrollable, slider, space, text,
+};
+use iced::{
+    Alignment, Background, Border, Color, Element, Font, Length, Padding, Size, Task, Theme, font,
+    keyboard, window,
+};
+
+use crate::fonts;
+
+/// Height of the reader toolbar.
+const TOOLBAR: f32 = 52.0;
+/// Height of the footer with progress.
+const FOOTER: f32 = 56.0;
+/// Space between the two pages of a spread.
+const GUTTER: f32 = 72.0;
+/// Widest single column, for comfortable line lengths.
+const MAX_COLUMN: f32 = 680.0;
+/// Windows at least this wide show two pages side by side.
+const SPREAD_MIN_WIDTH: f32 = 1000.0;
+/// Pause after the last resize event before laying out again.
+const RESIZE_SETTLE: Duration = Duration::from_millis(180);
+/// Font size step for bigger / smaller text.
+const SIZE_STEP: f32 = 2.0;
+/// Scroll container id for scrolling mode.
+const SCROLL_ID: &str = "reader-scroll";
+
+/// Line spacing presets: label and multiple.
+pub const LINE_SPACINGS: [(&str, f32); 3] = [("Compact", 1.25), ("Normal", 1.45), ("Relaxed", 1.7)];
+
+/// Settings for a new reader window.
+pub fn window_settings() -> window::Settings {
+    window::Settings {
+        size: Size::new(1100.0, 780.0),
+        min_size: Some(Size::new(520.0, 420.0)),
+        decorations: has_native_traffic_lights(),
+        transparent: cfg!(target_os = "macos"),
+        #[cfg(target_os = "macos")]
+        platform_specific: window::settings::PlatformSpecific {
+            title_hidden: true,
+            titlebar_transparent: true,
+            fullsize_content_view: true,
+        },
+        ..window::Settings::default()
+    }
+}
+
+/// Page and text colors of a reader theme.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Palette {
+    /// Page background.
+    pub background: Color,
+    /// Body text.
+    pub text: Color,
+    /// Chrome and secondary text.
+    pub secondary: Color,
+    /// Whether the page is dark (selects the dark control theme).
+    pub dark: bool,
+}
+
+fn mix(a: Color, b: Color, t: f32) -> Color {
+    Color::from_rgb(
+        a.r + (b.r - a.r) * t,
+        a.g + (b.g - a.g) * t,
+        a.b + (b.b - a.b) * t,
+    )
+}
+
+/// The colors of `theme`; `Auto` follows the system appearance.
+pub fn palette(theme: ReaderTheme, dark_mode: bool) -> Palette {
+    let theme = match theme {
+        ReaderTheme::Auto if dark_mode => ReaderTheme::Night,
+        ReaderTheme::Auto => ReaderTheme::White,
+        t => t,
+    };
+    let (background, text, dark) = match theme {
+        ReaderTheme::Auto | ReaderTheme::White => (
+            Color::from_rgb8(0xFF, 0xFF, 0xFF),
+            Color::from_rgb8(0x1D, 0x1D, 0x1F),
+            false,
+        ),
+        ReaderTheme::Paper => (
+            Color::from_rgb8(0xF7, 0xF4, 0xEE),
+            Color::from_rgb8(0x2B, 0x28, 0x24),
+            false,
+        ),
+        ReaderTheme::Sepia => (
+            Color::from_rgb8(0xF3, 0xE7, 0xCF),
+            Color::from_rgb8(0x5B, 0x46, 0x36),
+            false,
+        ),
+        ReaderTheme::Gray => (
+            Color::from_rgb8(0x4A, 0x4A, 0x4E),
+            Color::from_rgb8(0xE8, 0xE8, 0xE8),
+            true,
+        ),
+        ReaderTheme::Night => (
+            Color::from_rgb8(0x14, 0x14, 0x15),
+            Color::from_rgb8(0xCF, 0xCF, 0xCF),
+            true,
+        ),
+    };
+    Palette {
+        background,
+        text,
+        secondary: mix(text, background, 0.45),
+        dark,
+    }
+}
+
+/// A floating panel of the reader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Panel {
+    /// Table of contents.
+    Contents,
+    /// Themes and typography.
+    Appearance,
+}
+
+/// Loading state of the book's content.
+#[derive(Debug, Clone)]
+pub enum Document {
+    /// Being parsed.
+    Loading,
+    /// Ready for layout.
+    Ready(Arc<folio_layout::Book>),
+    /// Could not be opened.
+    Failed(String),
+}
+
+/// What the current layouts were made for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LayoutKey {
+    column: Size,
+    typography: Typography,
+}
+
+/// Reader messages.
+#[derive(Debug, Clone)]
+pub enum Message {
+    Loaded(Result<Arc<folio_layout::Book>, String>),
+    Laid(u64, Arc<ChapterLayout>),
+    Resized(Size),
+    ResizeSettled(u64),
+    Next,
+    Previous,
+    GoTo(Locator),
+    Link(Link),
+    TogglePanel(Panel),
+    ClosePanel,
+    Slide(f32),
+    SlideReleased,
+    Scrolled(f32),
+    RestoreScroll,
+    SetTheme(ReaderTheme),
+    SetFont(&'static str),
+    Bigger,
+    Smaller,
+    SetLineSpacing(f32),
+    SetJustify(bool),
+    SetScrolling(bool),
+    SetTwoPages(bool),
+    // Window chrome, handled by the application with this window's id.
+    Drag,
+    ToggleMaximize,
+    TrafficLight(TrafficLight),
+    ResizeWindow(window::Direction),
+    Close,
+    ToggleFullscreen,
+    ShowLibrary,
+}
+
+/// What the application must do after a reader update.
+#[derive(Debug, Default)]
+pub struct Outcome {
+    /// Work for the reader.
+    pub task: Option<Task<Message>>,
+    /// The reading position changed and should be saved.
+    pub moved: bool,
+    /// Shared reader settings changed: save them and re-lay out other readers.
+    pub settings_changed: bool,
+    /// A window action for this reader's window.
+    pub window: Option<Message>,
+}
+
+impl Outcome {
+    fn task(task: Task<Message>) -> Self {
+        Self {
+            task: Some(task),
+            ..Self::default()
+        }
+    }
+}
+
+/// An open book.
+#[derive(Debug)]
+pub struct Reader {
+    /// The library record.
+    pub book: Book,
+    /// Parsed content.
+    pub document: Document,
+    /// Current position.
+    pub location: Locator,
+    /// Per-chapter layouts for the current key; `None` until laid out.
+    layouts: Vec<Option<Arc<ChapterLayout>>>,
+    key: Option<LayoutKey>,
+    generation: Arc<AtomicU64>,
+    /// Window size.
+    pub size: Size,
+    resize_ticket: u64,
+    /// Open floating panel.
+    pub panel: Option<Panel>,
+    /// Progress shown while the slider is dragged.
+    pub slider: Option<f32>,
+    /// Whether the window has focus.
+    pub focused: bool,
+    /// Restore the scroll position once the current chapter is laid out.
+    scroll_pending: bool,
+}
+
+impl Reader {
+    /// A reader for `book`, starting where it was left.
+    pub fn new(book: Book) -> Self {
+        let location = book
+            .location
+            .as_deref()
+            .and_then(|l| l.parse().ok())
+            .unwrap_or_default();
+        Self {
+            book,
+            document: Document::Loading,
+            location,
+            layouts: Vec::new(),
+            key: None,
+            generation: Arc::new(AtomicU64::new(0)),
+            size: window_settings().size,
+            resize_ticket: 0,
+            panel: None,
+            slider: None,
+            focused: true,
+            scroll_pending: true,
+        }
+    }
+
+    /// Parses the book in the background.
+    pub fn load(&self) -> Task<Message> {
+        let path = self.book.path.clone();
+        Task::perform(
+            crate::app::blocking(move || {
+                folio_layout::Book::open(&path)
+                    .map(Arc::new)
+                    .map_err(|e| e.to_string())
+            }),
+            Message::Loaded,
+        )
+    }
+
+    /// The parsed book, if ready.
+    pub fn document(&self) -> Option<&Arc<folio_layout::Book>> {
+        match &self.document {
+            Document::Ready(doc) => Some(doc),
+            _ => None,
+        }
+    }
+
+    /// Reading progress at the current position.
+    pub fn progress(&self) -> f32 {
+        self.document().map_or(0.0, |d| d.progress(self.location))
+    }
+
+    fn typography(settings: &ReaderSettings) -> Typography {
+        Typography {
+            font: fonts::resolve(&settings.font).1,
+            size: settings.font_size,
+            line_height: settings.line_spacing,
+            justify: settings.justify,
+            ..Typography::default()
+        }
+    }
+
+    /// Whether two pages are shown side by side.
+    pub fn spread(&self, settings: &ReaderSettings) -> bool {
+        settings.two_pages
+            && settings.mode == ReadingMode::Paged
+            && self.size.width >= SPREAD_MIN_WIDTH
+    }
+
+    /// Horizontal page padding for the window width.
+    fn padding(&self) -> f32 {
+        (self.size.width * 0.07).clamp(44.0, 110.0)
+    }
+
+    fn column(&self, settings: &ReaderSettings) -> Size {
+        let pad = self.padding();
+        let width = if self.spread(settings) {
+            (self.size.width - 2.0 * pad - GUTTER) / 2.0
+        } else {
+            self.size.width - 2.0 * pad
+        };
+        let height = if settings.mode == ReadingMode::Scroll {
+            f32::INFINITY
+        } else {
+            (self.size.height - TOOLBAR - FOOTER - 24.0)
+                .max(120.0)
+                .floor()
+        };
+        Size::new(width.clamp(200.0, MAX_COLUMN).floor(), height)
+    }
+
+    /// The layout of the current chapter, if ready.
+    fn current(&self) -> Option<&Arc<ChapterLayout>> {
+        self.layouts.get(self.location.chapter)?.as_ref()
+    }
+
+    fn all_laid_out(&self) -> bool {
+        !self.layouts.is_empty() && self.layouts.iter().all(Option::is_some)
+    }
+
+    /// Lays the book out again if the window or typography changed.
+    pub fn relayout(&mut self, settings: &ReaderSettings) -> Task<Message> {
+        let Some(doc) = self.document().cloned() else {
+            return Task::none();
+        };
+        let key = LayoutKey {
+            column: self.column(settings),
+            typography: Self::typography(settings),
+        };
+        if self.key == Some(key) {
+            return Task::none();
+        }
+        self.key = Some(key);
+        self.scroll_pending = true;
+        self.layouts = vec![None; doc.chapters.len()];
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let latest = Arc::clone(&self.generation);
+        let start = self
+            .location
+            .chapter
+            .min(doc.chapters.len().saturating_sub(1));
+        let (sender, receiver) = mpsc::unbounded();
+
+        std::thread::spawn(move || {
+            let count = doc.chapters.len();
+            // The current chapter first, then outwards.
+            let order = std::iter::once(start).chain((1..count).flat_map(|d| {
+                [
+                    start.checked_add(d).filter(|c| *c < count),
+                    start.checked_sub(d),
+                ]
+                .into_iter()
+                .flatten()
+            }));
+            for chapter in order {
+                if latest.load(Ordering::SeqCst) != generation {
+                    return;
+                }
+                let laid = folio_layout::layout(&doc, chapter, &key.typography, key.column);
+                if sender.unbounded_send((generation, Arc::new(laid))).is_err() {
+                    return;
+                }
+            }
+        });
+        Task::run(receiver, |(generation, laid)| {
+            Message::Laid(generation, laid)
+        })
+    }
+
+    /// The (page index, page count) shown for the current position, book-wide when
+    /// every chapter is laid out.
+    pub fn page_numbers(&self) -> Option<(usize, usize)> {
+        let current = self.current()?;
+        let page = current.page_of(self.location);
+        if !self.all_laid_out() {
+            return None;
+        }
+        let before: usize = self.layouts[..self.location.chapter]
+            .iter()
+            .flatten()
+            .map(|l| l.pages.len())
+            .sum();
+        let total = self.layouts.iter().flatten().map(|l| l.pages.len()).sum();
+        Some((before + page, total))
+    }
+
+    fn step(&self, settings: &ReaderSettings) -> usize {
+        if self.spread(settings) { 2 } else { 1 }
+    }
+
+    fn first_shown(&self, layout: &ChapterLayout, settings: &ReaderSettings) -> usize {
+        let page = layout.page_of(self.location);
+        page - page % self.step(settings)
+    }
+
+    fn next(&mut self, settings: &ReaderSettings) -> bool {
+        let Some(layout) = self.current().cloned() else {
+            return false;
+        };
+        let next = self.first_shown(&layout, settings) + self.step(settings);
+        if let Some(page) = layout.pages.get(next) {
+            self.location = page.start;
+        } else if self.location.chapter + 1 < self.layouts.len() {
+            self.location = Locator::chapter(self.location.chapter + 1);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn previous(&mut self, settings: &ReaderSettings) -> bool {
+        let Some(layout) = self.current().cloned() else {
+            return false;
+        };
+        let first = self.first_shown(&layout, settings);
+        if first > 0 {
+            self.location = layout.pages[first - self.step(settings)].start;
+        } else if let Some(chapter) = self.location.chapter.checked_sub(1) {
+            self.location = match self.layouts.get(chapter).cloned().flatten() {
+                Some(prev) => {
+                    let last = prev.pages.len() - 1;
+                    prev.pages[last - last % self.step(settings)].start
+                }
+                None => Locator::chapter(chapter),
+            };
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// Moves to `locator`, snapping to the start of its page when laid out.
+    fn go_to(&mut self, locator: Locator, settings: &ReaderSettings) -> Task<Message> {
+        self.location = locator;
+        if settings.mode == ReadingMode::Scroll {
+            self.scroll_pending = true;
+            return Self::schedule_restore();
+        }
+        if let Some(layout) = self.current() {
+            self.location = layout.pages[layout.page_of(locator)].start;
+        }
+        Task::none()
+    }
+
+    /// Restores the scroll position after the next frame, once the scroll view
+    /// shows the chapter's content.
+    fn schedule_restore() -> Task<Message> {
+        Task::perform(
+            crate::app::blocking(|| std::thread::sleep(Duration::from_millis(60))),
+            |()| Message::RestoreScroll,
+        )
+    }
+
+    fn restore_scroll(&mut self) -> Task<Message> {
+        let Some(y) = self.current().map(|layout| layout.y_of(self.location)) else {
+            return Task::none();
+        };
+        self.scroll_pending = false;
+        iced::widget::operation::scroll_to(SCROLL_ID, scrollable::AbsoluteOffset { x: 0.0, y })
+    }
+
+    /// Handles a reader message. `settings` are shared by all readers.
+    #[allow(clippy::too_many_lines)] // one arm per message
+    pub fn update(&mut self, message: Message, settings: &mut ReaderSettings) -> Outcome {
+        let before = self.location;
+        let mut outcome = Outcome::default();
+        match message {
+            Message::Loaded(Ok(doc)) => {
+                let count = doc.chapters.len();
+                if self.location.chapter >= count {
+                    self.location = Locator::default();
+                }
+                self.document = Document::Ready(doc);
+                outcome.task = Some(self.relayout(settings));
+            }
+            Message::Loaded(Err(error)) => self.document = Document::Failed(error),
+            Message::Laid(generation, laid) => {
+                if generation == self.generation.load(Ordering::SeqCst)
+                    && let Some(slot) = self.layouts.get_mut(laid.chapter)
+                {
+                    let chapter = laid.chapter;
+                    *slot = Some(laid);
+                    if chapter == self.location.chapter
+                        && settings.mode == ReadingMode::Scroll
+                        && self.scroll_pending
+                    {
+                        outcome.task = Some(Self::schedule_restore());
+                    }
+                }
+            }
+            Message::Resized(size) => {
+                self.size = size;
+                self.resize_ticket += 1;
+                let ticket = self.resize_ticket;
+                outcome.task = Some(Task::perform(
+                    crate::app::blocking(|| std::thread::sleep(RESIZE_SETTLE)),
+                    move |()| Message::ResizeSettled(ticket),
+                ));
+            }
+            Message::ResizeSettled(ticket) => {
+                if ticket == self.resize_ticket {
+                    outcome.task = Some(self.relayout(settings));
+                }
+            }
+            Message::Next => {
+                if settings.mode == ReadingMode::Paged {
+                    self.next(settings);
+                } else if self.location.chapter + 1 < self.layouts.len() {
+                    outcome.task =
+                        Some(self.go_to(Locator::chapter(self.location.chapter + 1), settings));
+                }
+            }
+            Message::Previous => {
+                if settings.mode == ReadingMode::Paged {
+                    self.previous(settings);
+                } else if let Some(chapter) = self.location.chapter.checked_sub(1) {
+                    outcome.task = Some(self.go_to(Locator::chapter(chapter), settings));
+                }
+            }
+            Message::GoTo(locator) => {
+                self.panel = None;
+                outcome.task = Some(self.go_to(locator, settings));
+            }
+            Message::Link(link) => {
+                if let Some(target) = self.document().and_then(|d| d.resolve(&link)) {
+                    outcome.task = Some(self.go_to(target, settings));
+                }
+            }
+            Message::TogglePanel(panel) => {
+                self.panel = (self.panel != Some(panel)).then_some(panel);
+            }
+            Message::ClosePanel => self.panel = None,
+            Message::Slide(value) => self.slider = Some(value),
+            Message::SlideReleased => {
+                if let (Some(value), Some(doc)) = (self.slider.take(), self.document().cloned()) {
+                    outcome.task = Some(self.go_to(doc.at_progress(value), settings));
+                }
+            }
+            Message::RestoreScroll => {
+                if self.scroll_pending {
+                    outcome.task = Some(self.restore_scroll());
+                }
+            }
+            Message::Scrolled(y) => {
+                if !self.scroll_pending
+                    && let Some(layout) = self.current()
+                {
+                    self.location = layout.locator_at(y);
+                }
+            }
+            Message::SetTheme(theme) => {
+                settings.theme = theme;
+                outcome.settings_changed = true;
+            }
+            Message::SetFont(name) => {
+                name.clone_into(&mut settings.font);
+                outcome.settings_changed = true;
+            }
+            Message::Bigger | Message::Smaller => {
+                let delta = if matches!(message, Message::Bigger) {
+                    SIZE_STEP
+                } else {
+                    -SIZE_STEP
+                };
+                let size = (settings.font_size + delta).clamp(
+                    *ReaderSettings::FONT_SIZES.start(),
+                    *ReaderSettings::FONT_SIZES.end(),
+                );
+                if (size - settings.font_size).abs() > f32::EPSILON {
+                    settings.font_size = size;
+                    outcome.settings_changed = true;
+                }
+            }
+            Message::SetLineSpacing(spacing) => {
+                settings.line_spacing = spacing;
+                outcome.settings_changed = true;
+            }
+            Message::SetJustify(justify) => {
+                settings.justify = justify;
+                outcome.settings_changed = true;
+            }
+            Message::SetScrolling(scrolling) => {
+                settings.mode = if scrolling {
+                    ReadingMode::Scroll
+                } else {
+                    ReadingMode::Paged
+                };
+                outcome.settings_changed = true;
+            }
+            Message::SetTwoPages(two) => {
+                settings.two_pages = two;
+                outcome.settings_changed = true;
+            }
+            Message::Drag
+            | Message::ToggleMaximize
+            | Message::TrafficLight(_)
+            | Message::ResizeWindow(_)
+            | Message::Close
+            | Message::ToggleFullscreen
+            | Message::ShowLibrary => outcome.window = Some(message),
+        }
+        if outcome.settings_changed {
+            let relayout = self.relayout(settings);
+            outcome.task = Some(match outcome.task.take() {
+                Some(task) => Task::batch([task, relayout]),
+                None => relayout,
+            });
+        }
+        outcome.moved = self.location != before;
+        outcome
+    }
+
+    /// Re-lays out after another reader changed the shared settings.
+    pub fn settings_changed(&mut self, settings: &ReaderSettings) -> Outcome {
+        Outcome::task(self.relayout(settings))
+    }
+
+    /// Maps a key press to a reader message.
+    pub fn shortcut(&self, event: &keyboard::Event, settings: &ReaderSettings) -> Option<Message> {
+        use keyboard::key::Named;
+        let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
+            return None;
+        };
+        let paged = settings.mode == ReadingMode::Paged;
+        match key.as_ref() {
+            keyboard::Key::Named(Named::Escape) => {
+                if self.panel.is_some() {
+                    Some(Message::ClosePanel)
+                } else {
+                    None
+                }
+            }
+            keyboard::Key::Named(Named::ArrowRight | Named::PageDown) if paged => {
+                Some(Message::Next)
+            }
+            keyboard::Key::Named(Named::ArrowLeft | Named::PageUp) if paged => {
+                Some(Message::Previous)
+            }
+            keyboard::Key::Named(Named::Space) if paged => Some(if modifiers.shift() {
+                Message::Previous
+            } else {
+                Message::Next
+            }),
+            keyboard::Key::Named(Named::F11) => Some(Message::ToggleFullscreen),
+            keyboard::Key::Character("f") if modifiers.command() && modifiers.control() => {
+                Some(Message::ToggleFullscreen)
+            }
+            keyboard::Key::Character("+" | "=") if modifiers.command() => Some(Message::Bigger),
+            keyboard::Key::Character("-") if modifiers.command() => Some(Message::Smaller),
+            keyboard::Key::Character("t" | "†") if modifiers.command() && modifiers.alt() => {
+                Some(Message::TogglePanel(Panel::Contents))
+            }
+            keyboard::Key::Character("w") if modifiers.command() => Some(Message::Close),
+            _ => None,
+        }
+    }
+
+    /// Window title.
+    pub fn title(&self) -> String {
+        self.book.title.clone()
+    }
+
+    /// Renders the reader window.
+    pub fn view<'a>(
+        &'a self,
+        settings: &'a ReaderSettings,
+        dark_mode: bool,
+    ) -> Element<'a, Message> {
+        let colors = palette(settings.theme, dark_mode);
+        let body: Element<'a, Message> = match &self.document {
+            Document::Loading => centered_note("Opening…", colors),
+            Document::Failed(error) => {
+                centered_note(format!("This book can't be opened.\n{error}"), colors)
+            }
+            Document::Ready(doc) => match settings.mode {
+                ReadingMode::Paged => self.pages(settings, colors),
+                ReadingMode::Scroll => self.scrolling(doc, colors),
+            },
+        };
+
+        let mut screen: Element<'a, Message> = container(column![
+            self.toolbar(colors),
+            body,
+            self.footer(settings, colors),
+        ])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(colors.background)),
+            ..container::Style::default()
+        })
+        .into();
+
+        if let (Some(panel), Some(doc)) = (self.panel, self.document()) {
+            let (content, align, offset) = match panel {
+                Panel::Contents => (
+                    self.contents_panel(doc),
+                    Alignment::Start,
+                    Padding {
+                        top: 44.0,
+                        left: if has_native_traffic_lights() {
+                            112.0
+                        } else {
+                            128.0
+                        },
+                        ..Padding::ZERO
+                    },
+                ),
+                Panel::Appearance => (
+                    appearance_panel(settings, dark_mode),
+                    Alignment::End,
+                    Padding {
+                        top: 44.0,
+                        right: 12.0,
+                        ..Padding::ZERO
+                    },
+                ),
+            };
+            screen = popover(screen, content, align, offset, Message::ClosePanel);
+        }
+
+        if has_native_traffic_lights() {
+            screen
+        } else {
+            resize_frame(screen, Message::ResizeWindow)
+        }
+    }
+
+    fn toolbar(&self, colors: Palette) -> Element<'_, Message> {
+        let leading: Element<'_, Message> = if has_native_traffic_lights() {
+            space().width(72).into()
+        } else {
+            container(traffic_lights(self.focused, Message::TrafficLight))
+                .padding(Padding {
+                    left: 18.0,
+                    right: 14.0,
+                    ..Padding::ZERO
+                })
+                .into()
+        };
+        let chapter = self
+            .document()
+            .and_then(|d| {
+                d.contents_at(self.location)
+                    .map(|i| d.contents[i].title.as_str())
+            })
+            .unwrap_or_default();
+        let title = column![
+            text(&self.book.title)
+                .size(text_size::BODY)
+                .font(ui_font_weight(font::Weight::Semibold))
+                .color(colors.text),
+            text(chapter)
+                .size(text_size::FOOTNOTE + 1.0)
+                .font(ui_font())
+                .color(colors.secondary),
+        ]
+        .align_x(Alignment::Center)
+        .spacing(1);
+
+        let bar = row![
+            leading,
+            chrome_button(Icon::Library, colors, Message::ShowLibrary),
+            chrome_button(Icon::List, colors, Message::TogglePanel(Panel::Contents)),
+            container(title).center_x(Length::Fill).clip(true),
+            text_button("Aa", colors, Message::TogglePanel(Panel::Appearance)),
+            space().width(8),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center)
+        .height(TOOLBAR);
+
+        mouse_area(bar)
+            .on_press(Message::Drag)
+            .on_double_click(Message::ToggleMaximize)
+            .into()
+    }
+
+    fn footer<'a>(&'a self, settings: &ReaderSettings, colors: Palette) -> Element<'a, Message> {
+        let Some(doc) = self.document() else {
+            return space().height(FOOTER).into();
+        };
+        let value = self.slider.unwrap_or_else(|| self.progress());
+        let label = if let Some(preview) = self.slider {
+            let at = doc.at_progress(preview);
+            doc.contents_at(at)
+                .map_or_else(|| percent(preview), |i| doc.contents[i].title.clone())
+        } else {
+            match self
+                .page_numbers()
+                .filter(|_| settings.mode == ReadingMode::Paged)
+            {
+                Some((page, total)) => {
+                    let left = self.current().map_or(0, |l| {
+                        l.pages.len().saturating_sub(l.page_of(self.location) + 1)
+                    });
+                    match left {
+                        0 => format!("Page {} of {total}", page + 1),
+                        1 => format!("Page {} of {total} · 1 page left in chapter", page + 1),
+                        n => format!("Page {} of {total} · {n} pages left in chapter", page + 1),
+                    }
+                }
+                None => percent(value),
+            }
+        };
+        let track = colors.secondary;
+        let bar = slider(0.0..=1.0, value, Message::Slide)
+            .on_release(Message::SlideReleased)
+            .step(0.0005_f32)
+            .width(Length::Fixed(320.0))
+            .style(move |theme: &Theme, _status| {
+                let accent = tokens(theme).accent;
+                slider::Style {
+                    rail: slider::Rail {
+                        backgrounds: (
+                            Background::Color(accent),
+                            Background::Color(Color { a: 0.35, ..track }),
+                        ),
+                        width: 3.0,
+                        border: Border::default().rounded(2.0),
+                    },
+                    handle: slider::Handle {
+                        shape: slider::HandleShape::Circle { radius: 6.0 },
+                        background: Background::Color(Color::WHITE),
+                        border_width: 0.5,
+                        border_color: Color::from_rgba8(0, 0, 0, 0.25),
+                    },
+                }
+            });
+        container(
+            column![
+                bar,
+                text(label)
+                    .size(text_size::FOOTNOTE + 1.0)
+                    .font(ui_font())
+                    .color(colors.secondary),
+            ]
+            .spacing(6)
+            .align_x(Alignment::Center),
+        )
+        .center_x(Length::Fill)
+        .height(FOOTER)
+        .into()
+    }
+
+    fn pages(&self, settings: &ReaderSettings, colors: Palette) -> Element<'_, Message> {
+        let Some(layout) = self.current() else {
+            return centered_note("Laying out pages…", colors);
+        };
+        let column = layout.column;
+        let first = self.first_shown(layout, settings);
+        let page_at = |index: usize| -> Element<'_, Message> {
+            let content: Element<'_, Message> = if index < layout.pages.len() {
+                page(layout, index)
+                    .color(colors.text)
+                    .on_link(Message::Link)
+                    .into()
+            } else {
+                space().into()
+            };
+            container(content)
+                .width(column.width)
+                .height(column.height)
+                .into()
+        };
+        let mut pages = row![page_at(first)].align_y(Alignment::Start);
+        if self.spread(settings) {
+            pages = pages.push(space().width(GUTTER)).push(page_at(first + 1));
+        }
+        row![
+            turn_zone(Icon::ChevronLeft, colors, Message::Previous),
+            container(pages).center_y(Length::Fill).padding(Padding {
+                top: 6.0,
+                ..Padding::ZERO
+            }),
+            turn_zone(Icon::ChevronRight, colors, Message::Next),
+        ]
+        .height(Length::Fill)
+        .into()
+    }
+
+    fn scrolling<'a>(
+        &'a self,
+        doc: &'a folio_layout::Book,
+        colors: Palette,
+    ) -> Element<'a, Message> {
+        let Some(layout) = self.current() else {
+            return centered_note("Laying out…", colors);
+        };
+        let chapter = self.location.chapter;
+        let mut content = Column::new()
+            .align_x(Alignment::Center)
+            .spacing(24)
+            .padding(Padding {
+                top: 24.0,
+                bottom: 48.0,
+                ..Padding::ZERO
+            });
+        if chapter > 0 {
+            content = content.push(nav_link("Previous Chapter", colors, Message::Previous));
+        }
+        content = content.push(
+            container(flow(layout).color(colors.text).on_link(Message::Link))
+                .width(layout.column.width),
+        );
+        if chapter + 1 < doc.chapters.len() {
+            content = content.push(nav_link("Next Chapter", colors, Message::Next));
+        }
+        scrollable(container(content).center_x(Length::Fill))
+            .id(SCROLL_ID)
+            .on_scroll(|viewport| Message::Scrolled((viewport.absolute_offset().y - 24.0).max(0.0)))
+            .height(Length::Fill)
+            .into()
+    }
+
+    fn contents_panel<'a>(&'a self, doc: &'a folio_layout::Book) -> Element<'a, Message> {
+        if doc.contents.is_empty() {
+            return container(
+                text("This book has no table of contents.")
+                    .size(text_size::BODY)
+                    .font(ui_font()),
+            )
+            .padding(8)
+            .into();
+        }
+        let current = doc.contents_at(self.location);
+        let entries = doc.contents.iter().enumerate().map(|(i, entry)| {
+            let selected = current == Some(i);
+            #[allow(clippy::cast_precision_loss)]
+            let indent = 12.0 * entry.level.min(4) as f32;
+            button(
+                text(&entry.title)
+                    .size(text_size::BODY)
+                    .font(if selected {
+                        ui_font_weight(font::Weight::Semibold)
+                    } else {
+                        ui_font()
+                    })
+                    .style(move |theme: &Theme| text::Style {
+                        color: Some(if selected {
+                            tokens(theme).accent
+                        } else {
+                            tokens(theme).label
+                        }),
+                    }),
+            )
+            .width(Length::Fill)
+            .padding(Padding {
+                top: 5.0,
+                bottom: 5.0,
+                left: 8.0 + indent,
+                right: 8.0,
+            })
+            .on_press(Message::GoTo(entry.locator))
+            .style(borderless_button_style)
+            .into()
+        });
+        column![
+            text("Contents")
+                .size(text_size::CALLOUT)
+                .font(ui_font_weight(font::Weight::Semibold))
+                .style(|theme: &Theme| text::Style {
+                    color: Some(tokens(theme).secondary_label),
+                }),
+            scrollable(Column::with_children(entries).spacing(1).padding(Padding {
+                right: 10.0,
+                ..Padding::ZERO
+            }))
+            .height(Length::Shrink),
+        ]
+        .spacing(6)
+        .width(300)
+        .max_width(300)
+        .into()
+    }
+}
+
+fn percent(value: f32) -> String {
+    format!("{:.0}%", value * 100.0)
+}
+
+fn centered_note<'a>(note: impl text::IntoFragment<'a>, colors: Palette) -> Element<'a, Message> {
+    container(
+        text(note)
+            .size(text_size::BODY)
+            .font(ui_font())
+            .color(colors.secondary)
+            .align_x(Alignment::Center),
+    )
+    .center(Length::Fill)
+    .into()
+}
+
+fn chrome_button(glyph: Icon, colors: Palette, message: Message) -> Element<'static, Message> {
+    button(container(icon(glyph, 18.0, colors.secondary)).center(Length::Fill))
+        .width(32)
+        .height(28)
+        .padding(0)
+        .on_press(message)
+        .style(borderless_button_style)
+        .into()
+}
+
+fn text_button(
+    label: &'static str,
+    colors: Palette,
+    message: Message,
+) -> Element<'static, Message> {
+    button(
+        container(
+            text(label)
+                .size(15)
+                .font(ui_font_weight(font::Weight::Medium))
+                .color(colors.secondary),
+        )
+        .center(Length::Fill),
+    )
+    .width(36)
+    .height(28)
+    .padding(0)
+    .on_press(message)
+    .style(borderless_button_style)
+    .into()
+}
+
+fn nav_link(label: &'static str, colors: Palette, message: Message) -> Element<'static, Message> {
+    button(
+        text(label)
+            .size(text_size::BODY)
+            .font(ui_font())
+            .color(colors.secondary),
+    )
+    .padding([6, 12])
+    .on_press(message)
+    .style(borderless_button_style)
+    .into()
+}
+
+/// A tall, invisible page-turn area beside the page with a faint chevron.
+fn turn_zone(glyph: Icon, colors: Palette, message: Message) -> Element<'static, Message> {
+    let chevron = Color {
+        a: 1.0,
+        ..mix(colors.secondary, colors.background, 0.4)
+    };
+    button(container(icon(glyph, 22.0, chevron)).center(Length::Fill))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(0)
+        .on_press(message)
+        .style(|_, _| button::Style::default())
+        .into()
+}
+
+#[allow(clippy::too_many_lines)]
+fn appearance_panel(settings: &ReaderSettings, dark_mode: bool) -> Element<'_, Message> {
+    let swatch = |theme: ReaderTheme| -> Element<'_, Message> {
+        let colors = palette(theme, dark_mode);
+        let selected = settings.theme == theme;
+        column![
+            button(
+                container(
+                    text("Aa")
+                        .size(15)
+                        .font(Font::with_name("Georgia"))
+                        .color(colors.text)
+                )
+                .center(Length::Fill)
+            )
+            .width(40)
+            .height(40)
+            .padding(0)
+            .on_press(Message::SetTheme(theme))
+            .style(move |t: &Theme, _| button::Style {
+                background: Some(Background::Color(colors.background)),
+                border: Border::default()
+                    .rounded(20.0)
+                    .width(if selected { 2.5 } else { 0.5 })
+                    .color(if selected {
+                        tokens(t).accent
+                    } else {
+                        Color::from_rgba8(0, 0, 0, 0.25)
+                    }),
+                ..button::Style::default()
+            }),
+            text(theme.label())
+                .size(text_size::FOOTNOTE)
+                .font(ui_font())
+                .style(|t: &Theme| text::Style {
+                    color: Some(tokens(t).secondary_label),
+                }),
+        ]
+        .spacing(4)
+        .align_x(Alignment::Center)
+        .into()
+    };
+    let themes = row(ReaderTheme::ALL.iter().map(|t| swatch(*t))).spacing(8);
+
+    let size_button = |label: &'static str, size: f32, message: Message| {
+        button(
+            container(
+                text(label)
+                    .size(size)
+                    .font(ui_font())
+                    .style(|t: &Theme| text::Style {
+                        color: Some(tokens(t).label),
+                    }),
+            )
+            .center(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(34)
+        .padding(0)
+        .on_press(message)
+        .style(folio_aqua::controls::push_button_style)
+    };
+    let sizes = row![
+        size_button("A", 13.0, Message::Smaller),
+        size_button("A", 20.0, Message::Bigger),
+    ]
+    .spacing(8);
+
+    let (current_font, _) = fonts::resolve(&settings.font);
+    let font_list = fonts::available().iter().map(|&name| {
+        let selected = name == current_font;
+        let font = if name == fonts::SYSTEM_SERIF {
+            Font {
+                family: font::Family::Serif,
+                ..Font::DEFAULT
+            }
+        } else {
+            Font::with_name(name)
+        };
+        button(
+            row![
+                text(name)
+                    .size(14)
+                    .font(font)
+                    .width(Length::Fill)
+                    .style(|t: &Theme| text::Style {
+                        color: Some(tokens(t).label),
+                    }),
+                text(if selected { "✓" } else { "" })
+                    .size(text_size::BODY)
+                    .font(ui_font())
+                    .style(|t: &Theme| text::Style {
+                        color: Some(tokens(t).accent),
+                    }),
+            ]
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([5, 8])
+        .on_press(Message::SetFont(name))
+        .style(borderless_button_style)
+        .into()
+    });
+
+    let spacing = row(LINE_SPACINGS.iter().map(|&(label, value)| {
+        let selected = (settings.line_spacing - value).abs() < 0.01;
+        button(
+            container(text(label).size(text_size::CALLOUT).font(ui_font()).style(
+                move |t: &Theme| text::Style {
+                    color: Some(if selected {
+                        Color::WHITE
+                    } else {
+                        tokens(t).label
+                    }),
+                },
+            ))
+            .center_x(Length::Fill),
+        )
+        .width(Length::Fill)
+        .padding([5, 0])
+        .on_press(Message::SetLineSpacing(value))
+        .style(move |theme: &Theme, status| {
+            if selected {
+                folio_aqua::controls::accent_button_style(theme, status)
+            } else {
+                folio_aqua::controls::push_button_style(theme, status)
+            }
+        })
+        .into()
+    }))
+    .spacing(6);
+
+    let label = |s: &'static str| {
+        text(s)
+            .size(text_size::CALLOUT)
+            .font(ui_font_weight(font::Weight::Semibold))
+            .style(|t: &Theme| text::Style {
+                color: Some(tokens(t).secondary_label),
+            })
+    };
+
+    column![
+        themes,
+        sizes,
+        label("Font"),
+        scrollable(Column::with_children(font_list).spacing(1)).height(Length::Fixed(176.0)),
+        label("Line Spacing"),
+        spacing,
+        switch("Justify Text", settings.justify, Message::SetJustify),
+        switch(
+            "Scrolling View",
+            settings.mode == ReadingMode::Scroll,
+            Message::SetScrolling
+        ),
+        switch(
+            "Two Pages When Wide",
+            settings.two_pages,
+            Message::SetTwoPages
+        ),
+    ]
+    .spacing(12)
+    .width(316)
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_theme_follows_appearance() {
+        assert!(!palette(ReaderTheme::Auto, false).dark);
+        assert!(palette(ReaderTheme::Auto, true).dark);
+        assert_eq!(
+            palette(ReaderTheme::Sepia, true),
+            palette(ReaderTheme::Sepia, false)
+        );
+    }
+
+    #[test]
+    fn columns_fit_the_window() {
+        let mut reader = Reader::new(sample_book());
+        let mut settings = ReaderSettings::default();
+        reader.size = Size::new(1200.0, 800.0);
+        assert!(reader.spread(&settings));
+        let column = reader.column(&settings);
+        assert!(column.width * 2.0 + GUTTER < 1200.0);
+        assert!(column.height < 800.0 - TOOLBAR);
+        reader.size = Size::new(800.0, 800.0);
+        assert!(!reader.spread(&settings));
+        assert!(reader.column(&settings).width <= MAX_COLUMN);
+        settings.mode = ReadingMode::Scroll;
+        assert!(reader.column(&settings).height.is_infinite());
+    }
+
+    #[test]
+    fn settings_changes_are_reported() {
+        let mut reader = Reader::new(sample_book());
+        let mut settings = ReaderSettings::default();
+        let outcome = reader.update(Message::Bigger, &mut settings);
+        assert!(outcome.settings_changed);
+        assert!((settings.font_size - 21.0).abs() < f32::EPSILON);
+        settings.font_size = *ReaderSettings::FONT_SIZES.end();
+        assert!(
+            !reader
+                .update(Message::Bigger, &mut settings)
+                .settings_changed
+        );
+        let outcome = reader.update(Message::Drag, &mut settings);
+        assert!(matches!(outcome.window, Some(Message::Drag)));
+    }
+
+    #[test]
+    fn saved_location_is_restored() {
+        let mut book = sample_book();
+        book.location = Some("epub:2/5/10".into());
+        let reader = Reader::new(book);
+        assert_eq!(
+            reader.location,
+            Locator {
+                chapter: 2,
+                block: 5,
+                offset: 10
+            }
+        );
+    }
+
+    fn sample_book() -> Book {
+        Book {
+            id: folio_core::BookId::new(),
+            hash: String::new(),
+            kind: folio_core::Kind::Epub,
+            title: "Sample".into(),
+            authors: Vec::new(),
+            language: None,
+            identifier: None,
+            publisher: None,
+            path: "/nowhere.epub".into(),
+            managed: false,
+            cover: None,
+            added_at: time::OffsetDateTime::UNIX_EPOCH,
+            last_opened_at: None,
+            finished_at: None,
+            want_to_read: false,
+            progress: None,
+            location: None,
+        }
+    }
+}

@@ -93,8 +93,18 @@ impl Folio {
         }
     }
 
-    /// Renders the main window.
-    pub fn view(&self) -> Element<'_, Message> {
+    /// Renders a window: the library or a reader.
+    pub fn view(&self, id: iced::window::Id) -> Element<'_, Message> {
+        match self.readers.get(&id) {
+            Some(reader) => reader
+                .view(&self.settings.reader, self.is_dark())
+                .map(move |m| Message::Reader(id, m)),
+            None => self.library_view(),
+        }
+    }
+
+    /// Renders the library window.
+    fn library_view(&self) -> Element<'_, Message> {
         let mut screen: Element<'_, Message> =
             row![self.sidebar(), separator(true), self.content()].into();
 
@@ -282,15 +292,24 @@ impl Folio {
 
     fn home(&self) -> Element<'_, Message> {
         let recent = &self.books[..self.books.len().min(12)];
-        column![
-            container(heading("Recently Added", text_size::TITLE)).padding([0, 24]),
-            Self::grid(recent),
-        ]
-        .spacing(4)
-        .into()
+        let mut shelves = Column::new().spacing(4);
+        if !self.continue_reading.is_empty() {
+            shelves = shelves
+                .push(container(heading("Continue Reading", text_size::TITLE)).padding([0, 24]))
+                .push(Self::shelf(&self.continue_reading));
+        }
+        shelves = shelves
+            .push(container(heading("Recently Added", text_size::TITLE)).padding([0, 24]))
+            .push(Self::shelf(recent));
+        scrollable(shelves).height(Length::Fill).into()
     }
 
     fn grid(books: &[Book]) -> Element<'_, Message> {
+        scrollable(Self::shelf(books)).height(Length::Fill).into()
+    }
+
+    /// Wrapping rows of book tiles.
+    fn shelf(books: &[Book]) -> Element<'_, Message> {
         let tiles = books.iter().map(|book| {
             let progress = if book.is_finished() {
                 Some(1.0)
@@ -302,28 +321,25 @@ impl Folio {
                 &book.title,
                 book.author_line(),
                 progress,
-                Message::ShowInfo(book.id),
+                Message::OpenBook(book.id),
             ))
             .on_right_press(Message::ShowInfo(book.id))
             .into()
         });
 
-        scrollable(
-            container(
-                Row::with_children(tiles)
-                    .spacing(28)
-                    .wrap()
-                    .vertical_spacing(28),
-            )
-            .padding(Padding {
-                top: 8.0,
-                right: 24.0,
-                bottom: 32.0,
-                left: 24.0,
-            })
-            .width(Length::Fill),
+        container(
+            Row::with_children(tiles)
+                .spacing(28)
+                .wrap()
+                .vertical_spacing(28),
         )
-        .height(Length::Fill)
+        .padding(Padding {
+            top: 8.0,
+            right: 24.0,
+            bottom: 32.0,
+            left: 24.0,
+        })
+        .width(Length::Fill)
         .into()
     }
 
@@ -347,7 +363,7 @@ impl Folio {
                 kind_label(book.kind),
                 status_label(book),
                 selected,
-                Message::ShowInfo(book.id),
+                Message::OpenBook(book.id),
             ))
             .on_right_press(Message::ShowInfo(book.id))
             .into()
@@ -613,6 +629,7 @@ mod tests {
             finished_at: None,
             want_to_read: false,
             progress: None,
+            location: None,
         };
         assert_eq!(status_label(&book), "New");
         book.progress = Some(0.426);

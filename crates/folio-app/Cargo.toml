@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 folio-aqua.workspace = true
 folio-core.workspace = true
+folio-layout.workspace = true
 notify.workspace = true
 rfd.workspace = true
 time.workspace = true

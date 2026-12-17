@@ -3,6 +3,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod fonts;
+mod reader;
 mod section;
 mod view;
 mod watch;
@@ -19,12 +21,11 @@ fn main() -> anyhow::Result<()> {
 
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting Folio");
 
-    iced::application(Folio::new, Folio::update, Folio::view)
+    iced::daemon(Folio::new, Folio::update, Folio::view)
         .title(Folio::title)
         .theme(Folio::theme)
         .style(Folio::style)
         .subscription(Folio::subscription)
-        .window(app::window_settings())
         .default_font(folio_aqua::theme::ui_font())
         .antialiasing(true)
         .run()?;

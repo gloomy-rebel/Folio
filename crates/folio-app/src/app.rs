@@ -1,6 +1,6 @@
 //! Application state, messages and update logic. Rendering lives in [`crate::view`].
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,12 +8,13 @@ use std::time::Duration;
 use folio_aqua::window::{TrafficLight, has_native_traffic_lights};
 use folio_core::import::{self, ImportReport};
 use folio_core::{
-    AppPaths, Book, BookId, Collection, CollectionId, Library, LibraryView, Settings, Sort,
+    AppPaths, Book, BookId, Collection, CollectionId, Kind, Library, LibraryView, Settings, Sort,
 };
 use iced::futures::channel::oneshot;
 use iced::theme::Mode;
 use iced::{Subscription, Task, Theme, keyboard, system, window};
 
+use crate::reader::{self, Reader};
 use crate::section::Section;
 use crate::watch;
 
@@ -66,6 +67,8 @@ pub struct Folio {
     pub(crate) section: Section,
     pub(crate) search: String,
     pub(crate) books: Vec<Book>,
+    /// Opened, unfinished books for Home.
+    pub(crate) continue_reading: Vec<Book>,
     pub(crate) collections: Vec<Collection>,
     pub(crate) menu: Option<Menu>,
     pub(crate) sheet: Option<Sheet>,
@@ -75,6 +78,12 @@ pub struct Folio {
     toast_counter: u64,
     pub(crate) file_hover: bool,
     pub(crate) window_focused: bool,
+    /// The library window, while open.
+    pub(crate) main_window: Option<window::Id>,
+    /// Open reader windows.
+    pub(crate) readers: BTreeMap<window::Id, Reader>,
+    /// The window with keyboard focus.
+    focused: Option<window::Id>,
 }
 
 /// Application messages.
@@ -82,7 +91,10 @@ pub struct Folio {
 pub enum Message {
     // Window & system
     AppearanceChanged(Mode),
-    WindowFocusChanged(bool),
+    WindowFocusChanged(window::Id, bool),
+    WindowResized(window::Id, iced::Size),
+    WindowClosed(window::Id),
+    Key(keyboard::Event),
     DragWindow,
     ToggleMaximize,
     TrafficLight(TrafficLight),
@@ -107,6 +119,9 @@ pub enum Message {
     /// An import batch finished; `quiet` suppresses duplicate-only notices (watch folder).
     ImportFinished(Arc<ImportReport>, bool),
     ToastExpired(u64),
+    // Reading
+    OpenBook(BookId),
+    Reader(window::Id, reader::Message),
     // Book info
     ShowInfo(BookId),
     SetWantToRead(bool),
@@ -152,7 +167,7 @@ pub fn window_settings() -> window::Settings {
 }
 
 /// Runs blocking work on its own thread and resolves with its result.
-fn blocking<T: Send + 'static>(
+pub(crate) fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> impl Future<Output = T> + Send + 'static {
     let (tx, rx) = oneshot::channel();
@@ -198,6 +213,7 @@ impl Folio {
             section: Section::default(),
             search: String::new(),
             books: Vec::new(),
+            continue_reading: Vec::new(),
             collections: Vec::new(),
             menu: None,
             sheet: None,
@@ -207,15 +223,30 @@ impl Folio {
             toast_counter: 0,
             file_hover: false,
             window_focused: true,
+            main_window: None,
+            readers: BTreeMap::new(),
+            focused: None,
         };
         app.reload();
 
-        (app, system::theme().map(Message::AppearanceChanged))
+        let (main, open) = window::open(window_settings());
+        app.main_window = Some(main);
+        app.focused = Some(main);
+        (
+            app,
+            Task::batch([
+                open.discard(),
+                system::theme().map(Message::AppearanceChanged),
+            ]),
+        )
     }
 
     /// Window title.
-    pub fn title(&self) -> String {
-        format!("Folio — {}", self.section_title())
+    pub fn title(&self, id: window::Id) -> String {
+        match self.readers.get(&id) {
+            Some(reader) => reader.title(),
+            None => format!("Folio — {}", self.section_title()),
+        }
     }
 
     /// The toolbar / window title of the current section.
@@ -230,9 +261,18 @@ impl Folio {
         }
     }
 
-    /// The current theme.
-    pub fn theme(&self) -> Theme {
+    /// The theme of a window: reader windows follow their page colors.
+    pub fn theme(&self, id: window::Id) -> Theme {
+        if self.readers.contains_key(&id) {
+            let colors = reader::palette(self.settings.reader.theme, self.is_dark());
+            return folio_aqua::theme::theme(if colors.dark { Mode::Dark } else { Mode::Light });
+        }
         folio_aqua::theme::theme(self.appearance)
+    }
+
+    /// Whether the system appearance is dark.
+    pub fn is_dark(&self) -> bool {
+        self.appearance == Mode::Dark
     }
 
     /// Re-reads books and collections for the current section, sort and search.
@@ -251,6 +291,11 @@ impl Folio {
             Ok(books) => self.books = books,
             Err(e) => tracing::error!(error = %e, "library query failed"),
         }
+        self.continue_reading = if self.section == Section::Home && self.search.trim().is_empty() {
+            library.continue_reading(12).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         // A deleted collection cannot stay selected.
         if let Section::Collection(id) = self.section
             && !self.collections.iter().any(|c| c.id == id)
@@ -359,21 +404,58 @@ impl Folio {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::AppearanceChanged(mode) => self.appearance = mode,
-            Message::WindowFocusChanged(focused) => self.window_focused = focused,
-            Message::DragWindow => return window::latest().and_then(window::drag),
-            Message::ToggleMaximize => {
-                return window::latest().and_then(window::toggle_maximize);
+            Message::WindowFocusChanged(id, focused) => {
+                if focused {
+                    self.focused = Some(id);
+                } else if self.focused == Some(id) {
+                    self.focused = None;
+                }
+                if Some(id) == self.main_window {
+                    self.window_focused = focused;
+                } else if let Some(reader) = self.readers.get_mut(&id) {
+                    reader.focused = focused;
+                }
             }
+            Message::WindowResized(id, size) => {
+                return self.reader_update(id, reader::Message::Resized(size));
+            }
+            Message::WindowClosed(id) => {
+                if Some(id) == self.main_window {
+                    self.main_window = None;
+                }
+                if let Some(reader) = self.readers.remove(&id) {
+                    self.save_position(&reader);
+                    self.reload();
+                }
+                if self.main_window.is_none() && self.readers.is_empty() {
+                    return iced::exit();
+                }
+            }
+            Message::Key(event) => {
+                if let Some(id) = self.focused
+                    && let Some(reader) = self.readers.get(&id)
+                {
+                    if let Some(message) = reader.shortcut(&event, &self.settings.reader) {
+                        return self.reader_update(id, message);
+                    }
+                } else if let Some(message) = shortcut(event) {
+                    return self.update(message);
+                }
+            }
+            Message::DragWindow => return self.main(window::drag),
+            Message::ToggleMaximize => return self.main(window::toggle_maximize),
             Message::TrafficLight(light) => {
-                return window::latest().and_then(move |id| match light {
+                return self.main(move |id| match light {
                     TrafficLight::Close => window::close(id),
                     TrafficLight::Minimize => window::minimize(id, true),
                     TrafficLight::Zoom => window::toggle_maximize(id),
                 });
             }
             Message::Resize(direction) => {
-                return window::latest().and_then(move |id| window::drag_resize(id, direction));
+                return self.main(move |id| window::drag_resize(id, direction));
             }
+            Message::OpenBook(id) => return self.open_book(id),
+            Message::Reader(id, message) => return self.reader_update(id, message),
             Message::FileHovered => self.file_hover = true,
             Message::FileHoverLeft => self.file_hover = false,
             Message::FileDropped(path) => {
@@ -615,20 +697,138 @@ impl Folio {
     pub fn subscription(&self) -> Subscription<Message> {
         let mut subscriptions = vec![
             system::theme_changes().map(Message::AppearanceChanged),
-            window::events().filter_map(|(_id, event)| match event {
-                window::Event::Focused => Some(Message::WindowFocusChanged(true)),
-                window::Event::Unfocused => Some(Message::WindowFocusChanged(false)),
+            window::events().filter_map(|(id, event)| match event {
+                window::Event::Focused => Some(Message::WindowFocusChanged(id, true)),
+                window::Event::Unfocused => Some(Message::WindowFocusChanged(id, false)),
+                window::Event::Resized(size) => Some(Message::WindowResized(id, size)),
+                window::Event::Closed => Some(Message::WindowClosed(id)),
                 window::Event::FileHovered(_) => Some(Message::FileHovered),
                 window::Event::FilesHoveredLeft => Some(Message::FileHoverLeft),
                 window::Event::FileDropped(path) => Some(Message::FileDropped(path)),
                 _ => None,
             }),
-            keyboard::listen().filter_map(shortcut),
+            keyboard::listen().map(Message::Key),
         ];
         if let Some(folder) = &self.settings.watch_folder {
             subscriptions.push(watch::files(folder.clone()).map(Message::WatchedFiles));
         }
         Subscription::batch(subscriptions)
+    }
+
+    /// Runs a window task on the library window.
+    fn main(&self, task: impl FnOnce(window::Id) -> Task<Message>) -> Task<Message> {
+        self.main_window.map_or_else(Task::none, task)
+    }
+
+    /// Opens a book in a reader window, or focuses the window already showing it.
+    fn open_book(&mut self, id: BookId) -> Task<Message> {
+        if let Some((&window, _)) = self.readers.iter().find(|(_, r)| r.book.id == id) {
+            return window::gain_focus(window);
+        }
+        let Ok(library) = &self.library else {
+            return Task::none();
+        };
+        let Ok(Some(book)) = library.book(id) else {
+            return Task::none();
+        };
+        if book.kind != Kind::Epub {
+            let kind = if book.kind == Kind::Pdf {
+                "PDFs"
+            } else {
+                "Audiobooks"
+            };
+            let release = if book.kind == Kind::Pdf { "0.5" } else { "0.6" };
+            return self.show_toast(format!("{kind} open in Folio {release}."));
+        }
+        if let Err(e) = library.mark_opened(id) {
+            tracing::warn!(error = %e, "could not record opening");
+        }
+        let reader = Reader::new(book);
+        let load = reader.load();
+        let (window, open) = window::open(reader::window_settings());
+        self.readers.insert(window, reader);
+        self.reload();
+        Task::batch([
+            open.discard(),
+            load.map(move |m| Message::Reader(window, m)),
+        ])
+    }
+
+    /// Focuses the library window, reopening it if it was closed.
+    fn show_library(&mut self) -> Task<Message> {
+        if let Some(main) = self.main_window {
+            return window::gain_focus(main);
+        }
+        let (main, open) = window::open(window_settings());
+        self.main_window = Some(main);
+        open.discard()
+    }
+
+    fn save_position(&self, reader: &Reader) {
+        if reader.document().is_none() {
+            return;
+        }
+        if let Ok(library) = &self.library
+            && let Err(e) = library.set_position(
+                reader.book.id,
+                &reader.location.to_string(),
+                reader.progress(),
+            )
+        {
+            tracing::warn!(error = %e, "could not save reading position");
+        }
+    }
+
+    fn reader_update(&mut self, id: window::Id, message: reader::Message) -> Task<Message> {
+        let Some(reader) = self.readers.get_mut(&id) else {
+            return Task::none();
+        };
+        let outcome = reader.update(message, &mut self.settings.reader);
+        let mut tasks = Vec::new();
+        if let Some(task) = outcome.task {
+            tasks.push(task.map(move |m| Message::Reader(id, m)));
+        }
+        if outcome.moved
+            && let Some(reader) = self.readers.get(&id)
+        {
+            self.save_position(reader);
+        }
+        if outcome.settings_changed {
+            self.save_settings();
+            let settings = self.settings.reader.clone();
+            for (&other, reader) in &mut self.readers {
+                if other != id
+                    && let Some(task) = reader.settings_changed(&settings).task
+                {
+                    tasks.push(task.map(move |m| Message::Reader(other, m)));
+                }
+            }
+        }
+        if let Some(action) = outcome.window {
+            tasks.push(match action {
+                reader::Message::Drag => window::drag(id),
+                reader::Message::ToggleMaximize
+                | reader::Message::TrafficLight(TrafficLight::Zoom) => window::toggle_maximize(id),
+                reader::Message::TrafficLight(TrafficLight::Close) | reader::Message::Close => {
+                    window::close(id)
+                }
+                reader::Message::TrafficLight(TrafficLight::Minimize) => window::minimize(id, true),
+                reader::Message::ResizeWindow(direction) => window::drag_resize(id, direction),
+                reader::Message::ShowLibrary => self.show_library(),
+                reader::Message::ToggleFullscreen => window::mode(id).then(move |mode| {
+                    window::set_mode(
+                        id,
+                        if mode == window::Mode::Fullscreen {
+                            window::Mode::Windowed
+                        } else {
+                            window::Mode::Fullscreen
+                        },
+                    )
+                }),
+                _ => Task::none(),
+            });
+        }
+        Task::batch(tasks)
     }
 
     /// The reason the library could not be opened, if it could not.
@@ -721,7 +921,7 @@ mod tests {
     fn selecting_a_section_updates_title() {
         let (_dir, mut app) = app();
         let _ = app.update(Message::SectionSelected(Section::Pdfs));
-        assert_eq!(app.title(), "Folio — PDFs");
+        assert_eq!(app.title(app.main_window.unwrap()), "Folio — PDFs");
     }
 
     #[test]
@@ -793,7 +993,10 @@ mod tests {
         let _ = app.update(Message::ImportFinished(Arc::new(second), true));
 
         assert_eq!(app.books.len(), 1);
-        assert!(!loser_copy.exists(), "the duplicate copy must be cleaned up");
+        assert!(
+            !loser_copy.exists(),
+            "the duplicate copy must be cleaned up"
+        );
         assert!(app.toast.as_ref().is_some_and(|(_, t)| t == "Added 1 item"));
     }
 
