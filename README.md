@@ -21,9 +21,10 @@ The calm, familiar feel of macOS Books — on macOS, Windows and Linux. Written 
 ---
 
 > [!NOTE]
-> Folio is in **early development**. Version 0.2.0 delivers the library: importing,
-> covers, collections, sorting and search. Reading arrives in 0.3.0. The features
-> below describe the 1.0 target; see the [roadmap](#roadmap) for what ships when.
+> Folio is in **early development**. Version 0.3.0 adds the EPUB reader: paged and
+> scrolling views, two-page spreads, themes, typography and a table of contents, on top
+> of the 0.2.0 library. The features below describe the 1.0 target; see the
+> [roadmap](#roadmap) for what ships when.
 
 ## Why Folio?
 
@@ -125,15 +126,24 @@ to collections, or remove it. Right-click or double-click a collection to rename
 | Settings | <kbd>⌘</kbd> <kbd>,</kbd> | <kbd>Ctrl</kbd> <kbd>,</kbd> |
 | Close menu or sheet | <kbd>Esc</kbd> | <kbd>Esc</kbd> |
 
-Reader shortcuts (from 0.3.0):
+Click a book to read it; each book opens in its own window and reopens where you left
+off. Click the page margins or use the arrow keys to turn pages, drag the slider to
+jump, and use **Aa** for themes, fonts, text size, line spacing, justification,
+scrolling view and two-page spreads.
 
 | Action | macOS | Windows / Linux |
 |---|---|---|
-| Next / previous page | <kbd>→</kbd> / <kbd>←</kbd> | <kbd>→</kbd> / <kbd>←</kbd> |
-| Add bookmark | <kbd>⌘</kbd> <kbd>D</kbd> | <kbd>Ctrl</kbd> <kbd>D</kbd> |
+| Next / previous page | <kbd>→</kbd> / <kbd>←</kbd>, <kbd>Space</kbd> / <kbd>⇧</kbd> <kbd>Space</kbd> | <kbd>→</kbd> / <kbd>←</kbd>, <kbd>Space</kbd> / <kbd>Shift</kbd> <kbd>Space</kbd> |
 | Bigger / smaller text | <kbd>⌘</kbd> <kbd>+</kbd> / <kbd>⌘</kbd> <kbd>−</kbd> | <kbd>Ctrl</kbd> <kbd>+</kbd> / <kbd>Ctrl</kbd> <kbd>−</kbd> |
 | Show table of contents | <kbd>⌘</kbd> <kbd>⌥</kbd> <kbd>T</kbd> | <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>T</kbd> |
+| Close book | <kbd>⌘</kbd> <kbd>W</kbd> | <kbd>Ctrl</kbd> <kbd>W</kbd> |
 | Full screen | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>F</kbd> | <kbd>F11</kbd> |
+
+To see how Folio parses and paginates a book without opening the app:
+
+```bash
+cargo run -p folio-layout --example inspect -- path/to/book.epub
+```
 
 ## Architecture
 

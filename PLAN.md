@@ -5,7 +5,7 @@
 
 | | |
 |---|---|
-| **Status** | Approved 2026-12-17 — 0.2.0 Library released; next: 0.3.0 EPUB reader |
+| **Status** | Approved 2026-12-17 — 0.3.0 EPUB reader released; next: 0.4.0 Annotations & Home |
 | **License** | MIT |
 | **Versioning** | Semantic Versioning 2.0.0 |
 | **Commits** | Conventional Commits 1.0.0 |
@@ -115,13 +115,20 @@ Dependencies only point downward: `app → aqua, layout, audio, formats, core`.
   *Considered:* Slint (has a Cupertino style, but GPL/royalty-free licensing clashes
   with a plain-MIT distribution), egui (immediate-mode look is hard to make feel
   native), gpui (API still unstable, weaker Windows support).
-- **EPUB rendering: own layout engine** (`folio-layout`). Parse XHTML with html5ever,
-  apply a CSS subset (box model basics, fonts, text, lists, images, tables-lite)
-  with cssparser, shape and break lines with cosmic-text, then paginate. This gives
-  exact control of pagination, themes, highlights and selection, which a
-  web view cannot offer portably. Unsupported CSS degrades gracefully.
-- **Positions** use EPUB CFI-style locators (`spine index + DOM path + char offset`)
-  so highlights and progress survive font/size changes.
+- **EPUB rendering: own layout engine** (`folio-layout`). Parse XHTML as XML (with an
+  html5ever fallback for broken markup), apply a CSS subset (box model basics, fonts,
+  text, lists, images, tables-lite) with a small built-in CSS parser and selector
+  matcher, shape and break lines with cosmic-text through iced's own text engine, then
+  paginate. Pages are windows onto one laid-out column per chapter that always start
+  and end on line boundaries, so what is measured is exactly what is drawn. This gives
+  exact control of pagination, themes, highlights and selection, which a web view
+  cannot offer portably. Unsupported CSS degrades gracefully.
+  *Changed in 0.3.0:* `cssparser` + `selectors` were dropped. Publisher CSS in EPUBs
+  needs only a small selector subset, and the two crates would have added the MPL-2.0
+  licence and a large API surface for little benefit.
+- **Positions** use stable locators (`spine index + block index + byte offset`, stored as
+  `epub:3/14/159`) so progress, and later highlights, survive font and size changes.
+  Blocks depend only on the book and its CSS, never on reader typography.
 - **Storage:** one SQLite database (`library.sqlite3`) with migrations; books are
   copied into a managed library folder (configurable, like Books), or referenced in place.
 - **Window chrome:**
@@ -173,7 +180,6 @@ they are added. `cargo-deny` enforces the license allowlist
 | `zip` | formats | EPUB / CBZ container | MIT |
 | `quick-xml` | formats | OPF, NCX, nav, container.xml parsing | MIT |
 | `html5ever` + `markup5ever_rcdom` | layout | Robust XHTML/HTML parsing of chapters | MIT OR Apache-2.0 |
-| `cssparser` + `selectors` | layout | CSS tokenizing and selector matching (Servo) | MPL-2.0 |
 | `unicode-segmentation` | layout | Grapheme/word boundaries for selection | MIT OR Apache-2.0 |
 | `hyphenation` | layout | Knuth–Liang hyphenation for justified text | MIT OR Apache-2.0 |
 | `image` | formats | Decode/resize covers and inline images | MIT OR Apache-2.0 |
@@ -202,7 +208,7 @@ they are added. `cargo-deny` enforces the license allowlist
 | Tool / crate | Purpose | License |
 |---|---|---|
 | `insta` | Snapshot tests (layout output, parsed metadata) | Apache-2.0 |
-| `proptest` | Property tests (CFI locators, pagination invariants) | MIT OR Apache-2.0 |
+| `proptest` | Property tests (locators, pagination invariants) | MIT OR Apache-2.0 |
 | `criterion` | Benchmarks (layout, import) | MIT OR Apache-2.0 |
 | `tempfile` | Temporary libraries in tests | MIT OR Apache-2.0 |
 | `cargo-nextest` | Test runner in CI | MIT OR Apache-2.0 |

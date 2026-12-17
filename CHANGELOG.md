@@ -4,6 +4,29 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-17
+
+### Added
+
+- **layout:** new `folio-layout` crate: chapter DOM (XML with an HTML fallback), a CSS subset with selector matching and specificity, and styled blocks
+- **layout:** pagination on iced's text engine with line-exact page breaks, headings kept with their text, and widow and orphan control
+- **layout:** page widget with clickable internal links (footnotes, cross-references)
+- **layout:** stable reading locators and book-wide progress
+- **layout:** `inspect` example that prints how a book is parsed and paginated
+- **formats:** reading order, EPUB 3 navigation and EPUB 2 NCX tables of contents
+- **core:** saved reading position, last-opened time and "continue reading" query (schema v2)
+- **core:** reader settings: theme, font, size, line spacing, justification, scrolling, two pages
+- **aqua:** popovers and chevron icons
+- **app:** reader windows, one per book, reopening where you left off
+- **app:** paged and scrolling views, two-page spreads on wide windows, progress slider with chapter preview
+- **app:** themes (Auto, White, Paper, Sepia, Gray, Night), installed reading fonts, text size and line spacing
+- **app:** table of contents, keyboard page turning, full screen
+- **app:** Continue Reading on Home; clicking a book opens it, right-click shows Get Info
+
+### Changed
+
+- **app:** the app now runs several windows; the library can be reopened from a reader
+
 ## [0.2.0] - 2026-12-17
 
 ### Added
