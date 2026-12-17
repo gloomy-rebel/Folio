@@ -21,9 +21,9 @@ The calm, familiar feel of macOS Books — on macOS, Windows and Linux. Written 
 ---
 
 > [!NOTE]
-> Folio is in **early development**. Version 0.1.0 delivers the foundation: the
-> macOS-style widget kit and the main window. The features below describe the 1.0
-> target; see the [roadmap](#roadmap) for what ships when.
+> Folio is in **early development**. Version 0.2.0 delivers the library: importing,
+> covers, collections, sorting and search. Reading arrives in 0.3.0. The features
+> below describe the 1.0 target; see the [roadmap](#roadmap) for what ships when.
 
 ## Why Folio?
 
@@ -96,12 +96,39 @@ cd folio
 cargo run --release -p folio-app
 ```
 
+To try Folio without touching your real library, point it at a scratch folder:
+
+```bash
+FOLIO_DATA_DIR=/tmp/folio-sandbox cargo run --release -p folio-app
+```
+
+### Where your data lives
+
+| Platform | Library, books and covers | Settings |
+|---|---|---|
+| macOS | `~/Library/Application Support/Folio` | same folder |
+| Windows | `%APPDATA%\Folio\data` | `%APPDATA%\Folio\config` |
+| Linux | `~/.local/share/folio` | `~/.config/folio` |
+
 ## Usage
+
+Add books with the **+** button, by dropping files or folders on the window, or by
+choosing an auto-import folder in **Settings** (gear icon, or <kbd>⌘</kbd> <kbd>,</kbd>).
+Click or right-click a book for **Get Info**: mark it Want to Read or Finished, add it
+to collections, or remove it. Right-click or double-click a collection to rename or delete it.
 
 | Action | macOS | Windows / Linux |
 |---|---|---|
 | Add to Library | <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>A</kbd> | <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>A</kbd> |
-| Search library / book | <kbd>⌘</kbd> <kbd>F</kbd> | <kbd>Ctrl</kbd> <kbd>F</kbd> |
+| Search library | <kbd>⌘</kbd> <kbd>F</kbd> | <kbd>Ctrl</kbd> <kbd>F</kbd> |
+| Home / library sections | <kbd>⌘</kbd> <kbd>0</kbd> … <kbd>7</kbd> | <kbd>Ctrl</kbd> <kbd>0</kbd> … <kbd>7</kbd> |
+| Settings | <kbd>⌘</kbd> <kbd>,</kbd> | <kbd>Ctrl</kbd> <kbd>,</kbd> |
+| Close menu or sheet | <kbd>Esc</kbd> | <kbd>Esc</kbd> |
+
+Reader shortcuts (from 0.3.0):
+
+| Action | macOS | Windows / Linux |
+|---|---|---|
 | Next / previous page | <kbd>→</kbd> / <kbd>←</kbd> | <kbd>→</kbd> / <kbd>←</kbd> |
 | Add bookmark | <kbd>⌘</kbd> <kbd>D</kbd> | <kbd>Ctrl</kbd> <kbd>D</kbd> |
 | Bigger / smaller text | <kbd>⌘</kbd> <kbd>+</kbd> / <kbd>⌘</kbd> <kbd>−</kbd> | <kbd>Ctrl</kbd> <kbd>+</kbd> / <kbd>Ctrl</kbd> <kbd>−</kbd> |

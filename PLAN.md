@@ -5,7 +5,7 @@
 
 | | |
 |---|---|
-| **Status** | Approved 2026-12-17 — 0.1.0 Foundation in progress |
+| **Status** | Approved 2026-12-17 — 0.2.0 Library released; next: 0.3.0 EPUB reader |
 | **License** | MIT |
 | **Versioning** | Semantic Versioning 2.0.0 |
 | **Commits** | Conventional Commits 1.0.0 |
@@ -183,8 +183,7 @@ they are added. `cargo-deny` enforces the license allowlist
 | `rodio` | audio | Audio output (cpal) | MIT OR Apache-2.0 |
 | `lofty` | formats | Audiobook tags, cover art, chapter metadata | MIT OR Apache-2.0 |
 | `tts` | app | Read Aloud via OS speech engines | MIT |
-| `rusqlite` (feature `bundled`) | core | SQLite database with FTS5 search | MIT |
-| `rusqlite_migration` | core | Schema migrations | Apache-2.0 |
+| `rusqlite` (feature `bundled`) | core | SQLite database with FTS5 search; schema migrations use SQLite's `user_version` (`rusqlite_migration` dropped: it lagged behind `rusqlite`) | MIT |
 | `serde` + `serde_json` | core | Serialization (settings, note export) | MIT OR Apache-2.0 |
 | `toml` | core | Settings file | MIT OR Apache-2.0 |
 | `directories` | core | Per-OS data/config/cache paths | MIT OR Apache-2.0 |
