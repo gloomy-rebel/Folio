@@ -1116,7 +1116,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "folio-app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "folio-aqua",
@@ -1133,14 +1133,14 @@ dependencies = [
 
 [[package]]
 name = "folio-aqua"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "iced",
 ]
 
 [[package]]
 name = "folio-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "directories",
@@ -1158,7 +1158,7 @@ dependencies = [
 
 [[package]]
 name = "folio-formats"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "image",
  "lofty",
@@ -1170,7 +1170,7 @@ dependencies = [
 
 [[package]]
 name = "folio-layout"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "folio-formats",
  "html5ever",
