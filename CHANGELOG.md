@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-17
+
+### Added
+
+- **build:** `cargo xtask bundle` builds `Folio.app` for macOS: icon drawn from the logo at every size, `Info.plist`, optional universal binary (`--universal`) and signing (`--sign`, ad-hoc by default)
+- **ci:** the macOS job builds, verifies and uploads `Folio.app`
+
 ## [0.3.0] - 2026-12-17
 
 ### Added

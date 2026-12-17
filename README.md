@@ -77,7 +77,8 @@ The calm, familiar feel of macOS Books — on macOS, Windows and Linux. Written 
 
 ### Pre-built packages
 
-Packages will be published on the Releases page starting with **0.9.0**:
+Packages will be published on the Releases page starting with **0.9.0**.
+Until then, macOS users can [build Folio.app](#build-a-macos-app) themselves.
 
 | Platform | Package |
 |---|---|
@@ -102,6 +103,25 @@ To try Folio without touching your real library, point it at a scratch folder:
 ```bash
 FOLIO_DATA_DIR=/tmp/folio-sandbox cargo run --release -p folio-app
 ```
+
+### Build a macOS app
+
+To build `Folio.app`, which you can double-click, drag to Applications and keep in the Dock:
+
+```bash
+cargo xtask bundle
+```
+
+The app is written to `target/bundle/macos/Folio.app`. Options:
+
+| Option | Effect |
+|---|---|
+| `--universal` | One app for Apple Silicon and Intel (needs `rustup target add aarch64-apple-darwin x86_64-apple-darwin`) |
+| `--sign "<identity>"` | Sign with your Developer ID instead of the default ad-hoc signature |
+
+An ad-hoc signed app runs on the Mac that built it. Copied to another Mac, macOS blocks it the
+first time; open it from the context menu (**Open**) or allow it under
+**System Settings → Privacy & Security**. Notarized `.dmg` releases arrive in 0.9.0.
 
 ### Where your data lives
 

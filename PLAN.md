@@ -5,7 +5,7 @@
 
 | | |
 |---|---|
-| **Status** | Approved 2026-12-17 — 0.3.0 EPUB reader released; next: 0.4.0 Annotations & Home |
+| **Status** | Approved 2026-12-17 — 0.3.1 macOS app bundle released; next: 0.4.0 Annotations & Home |
 | **License** | MIT |
 | **Versioning** | Semantic Versioning 2.0.0 |
 | **Commits** | Conventional Commits 1.0.0 |
@@ -213,7 +213,8 @@ they are added. `cargo-deny` enforces the license allowlist
 | `tempfile` | Temporary libraries in tests | MIT OR Apache-2.0 |
 | `cargo-nextest` | Test runner in CI | MIT OR Apache-2.0 |
 | `cargo-deny` | License, advisory and duplicate checks | MIT OR Apache-2.0 |
-| `cargo-packager` | `.dmg`/`.app`, `.msi`/NSIS, AppImage/`.deb` bundles | MIT OR Apache-2.0 |
+| `resvg` | `xtask`: draws the app icon from `assets/logo.svg` at every size (already used by iced for SVG) | MIT OR Apache-2.0 |
+| `cargo-packager` | `.dmg`, `.msi`/NSIS, AppImage/`.deb` bundles (decision due in 0.9.0; the `.app` is built by `xtask`) | MIT OR Apache-2.0 |
 | `git-cliff` | CHANGELOG generation from Conventional Commits | MIT OR Apache-2.0 |
 | `committed` | Conventional Commit message lint in CI | MIT OR Apache-2.0 |
 | GitHub Actions | CI matrix: macos-latest, windows-latest, ubuntu-latest | — |
@@ -253,6 +254,13 @@ seconds) → goals & streaks · `books_fts` (FTS5 on title/author/annotations).
 | Packaging | `.app` in signed-ready `.dmg` | `.msi` + portable `.zip` | AppImage, `.deb`, Flatpak manifest |
 | TTS | AVSpeechSynthesizer | WinRT SAPI | Speech Dispatcher |
 
+**macOS bundle (since 0.3.1).** `cargo xtask bundle [--universal] [--sign <identity>]` writes
+`target/bundle/macos/Folio.app`: bundle identifier `io.github.gloomyrebel.folio`, minimum
+macOS 12, executable named `Folio` (macOS titles the app menu after it), icon drawn from the
+logo, ad-hoc signature by default. Document types (`Info.plist` UTIs) wait until Folio can
+receive the system's "open file" events, so "Open With" never launches an app that ignores
+the file. `.dmg`, notarization and the tag-triggered release workflow stay in 0.9.0.
+
 ---
 
 ## 8. Quality
@@ -289,6 +297,7 @@ seconds) → goals & streaks · `books_fts` (FTS5 on title/author/annotations).
 | **0.1.0** | Foundation | Workspace, CI, lints, cargo-deny, logo/icons, `folio-aqua` tokens + core widgets, empty main window with sidebar/toolbar on all 3 OSes |
 | **0.2.0** | Library | Import (drag & drop, dialog, watch folder), EPUB metadata & covers, SQLite library, grid/list, sorting, collections, search |
 | **0.3.0** | EPUB reader | Layout engine, pagination, scrolling mode, two-page spread, themes & typography sheet, TOC, progress slider, reader windows |
+| **0.3.1** | macOS app bundle | `cargo xtask bundle`: `Folio.app` with icon, `Info.plist`, universal binary and signing; built in CI |
 | **0.4.0** | Annotations & Home | Highlights, notes, bookmarks, in-book search, notes export, Home screen, reading goals & streaks |
 | **0.5.0** | PDF | PDFium integration, thumbnails, outline, search, highlights |
 | **0.6.0** | Audiobooks | Player, chapters, speed, sleep timer, mini-player, resume |
