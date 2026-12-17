@@ -177,6 +177,7 @@ fn import_one(path: &Path, hash: String, paths: &AppPaths, copy: bool) -> Result
         finished_at: None,
         want_to_read: false,
         progress: None,
+        location: None,
     })
 }
 

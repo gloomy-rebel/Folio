@@ -27,7 +27,8 @@ pub enum DbError {
 }
 
 /// Ordered schema migrations; index + 1 is the `user_version` after applying.
-const MIGRATIONS: &[&str] = &[r"
+const MIGRATIONS: &[&str] = &[
+    r"
 CREATE TABLE books (
     id              TEXT PRIMARY KEY,
     hash            TEXT NOT NULL UNIQUE,
@@ -79,14 +80,17 @@ CREATE TRIGGER books_au AFTER UPDATE OF title, authors ON books BEGIN
     VALUES ('delete', old.rowid, old.title, old.authors);
     INSERT INTO books_fts(rowid, title, authors) VALUES (new.rowid, new.title, new.authors);
 END;
-"];
+",
+    // 0.3.0: reading position.
+    r"ALTER TABLE books ADD COLUMN location TEXT;",
+];
 
 /// Separator for multiple authors in the `authors` column.
 const AUTHOR_SEPARATOR: &str = "; ";
 
 const BOOK_COLUMNS: &str = "b.id, b.hash, b.kind, b.title, b.authors, b.language, b.identifier, \
      b.publisher, b.path, b.managed, b.cover, b.added_at, b.last_opened_at, b.finished_at, \
-     b.want_to_read, b.progress";
+     b.want_to_read, b.progress, b.location";
 
 fn ts(t: OffsetDateTime) -> i64 {
     t.unix_timestamp()
@@ -128,6 +132,7 @@ fn book_from_row(row: &Row<'_>) -> rusqlite::Result<Book> {
         finished_at: row.get::<_, Option<i64>>(13)?.map(from_ts),
         want_to_read: row.get(14)?,
         progress: row.get::<_, Option<f64>>(15)?.map(|p| p as f32),
+        location: row.get(16)?,
     })
 }
 
@@ -189,8 +194,8 @@ impl Library {
         let result = self.conn.execute(
             "INSERT INTO books (id, hash, kind, title, sort_title, authors, sort_author, language,
                 identifier, publisher, path, managed, cover, added_at, last_opened_at, finished_at,
-                want_to_read, progress)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                want_to_read, progress, location)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
             params![
                 book.id.0.to_string(),
                 book.hash,
@@ -210,6 +215,7 @@ impl Library {
                 book.finished_at.map(ts),
                 book.want_to_read,
                 book.progress.map(f64::from),
+                book.location,
             ],
         );
         match result {
@@ -306,6 +312,41 @@ impl Library {
             params![id.0.to_string(), at],
         )?;
         Ok(())
+    }
+
+    /// Records that a book was opened now.
+    pub fn mark_opened(&self, id: BookId) -> Result<(), DbError> {
+        self.conn.execute(
+            "UPDATE books SET last_opened_at = ?2 WHERE id = ?1",
+            params![id.0.to_string(), ts(OffsetDateTime::now_utc())],
+        )?;
+        Ok(())
+    }
+
+    /// Saves the reading position (an opaque locator) and progress (`0.0..=1.0`).
+    pub fn set_position(&self, id: BookId, location: &str, progress: f32) -> Result<(), DbError> {
+        self.conn.execute(
+            "UPDATE books SET location = ?2, progress = ?3 WHERE id = ?1",
+            params![
+                id.0.to_string(),
+                location,
+                f64::from(progress.clamp(0.0, 1.0))
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Books opened before and not finished, most recent first.
+    pub fn continue_reading(&self, limit: usize) -> Result<Vec<Book>, DbError> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {BOOK_COLUMNS} FROM books b
+             WHERE b.last_opened_at IS NOT NULL AND b.finished_at IS NULL
+             ORDER BY b.last_opened_at DESC LIMIT ?1"
+        ))?;
+        let books = stmt
+            .query_map([i64::try_from(limit).unwrap_or(i64::MAX)], book_from_row)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(books)
     }
 
     /// Removes a book from the library and returns it, so the caller can delete its files.
@@ -429,6 +470,7 @@ mod tests {
             finished_at: None,
             want_to_read: false,
             progress: None,
+            location: None,
         }
     }
 
@@ -465,11 +507,45 @@ mod tests {
     }
 
     #[test]
+    fn upgrades_a_0_2_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lib.sqlite3");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(MIGRATIONS[0]).unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+        }
+        let lib = Library::open(&path).unwrap();
+        let b = book("Old", "A", Kind::Epub);
+        lib.insert(&b).unwrap();
+        lib.set_position(b.id, "epub:1/2/3", 0.25).unwrap();
+        let read = lib.book(b.id).unwrap().unwrap();
+        assert_eq!(read.location.as_deref(), Some("epub:1/2/3"));
+        assert_eq!(read.progress, Some(0.25));
+    }
+
+    #[test]
+    fn continue_reading_lists_opened_unfinished_books() {
+        let lib = sample();
+        let all = lib.books(Filter::All, Sort::Title, "").unwrap();
+        let (dune, emma) = (all[0].id, all[1].id);
+        assert!(lib.continue_reading(5).unwrap().is_empty());
+        lib.mark_opened(dune).unwrap();
+        lib.mark_opened(emma).unwrap();
+        assert_eq!(lib.continue_reading(5).unwrap().len(), 2);
+        lib.set_finished(dune, true).unwrap();
+        assert_eq!(titles(&lib.continue_reading(5).unwrap()), ["Emma"]);
+        assert!(lib.book(emma).unwrap().unwrap().last_opened_at.is_some());
+    }
+
+    #[test]
     fn round_trips_a_book() {
         let lib = Library::open_in_memory().unwrap();
         let mut b = book("Middlemarch", "George Eliot", Kind::Epub);
         b.authors.push("Editor Person".into());
         b.cover = Some("/covers/x.jpg".into());
+        b.location = Some("epub:0/0/0".into());
+        b.progress = Some(0.5);
         lib.insert(&b).unwrap();
         assert_eq!(lib.book(b.id).unwrap().unwrap(), b);
     }

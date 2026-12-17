@@ -13,4 +13,4 @@ pub mod settings;
 pub use db::{DbError, Library};
 pub use model::{Book, BookId, Collection, CollectionId, Filter, Kind, Sort};
 pub use paths::AppPaths;
-pub use settings::{LibraryView, Settings};
+pub use settings::{LibraryView, ReaderSettings, ReaderTheme, ReadingMode, Settings};

@@ -66,6 +66,8 @@ pub struct Book {
     pub want_to_read: bool,
     /// Reading progress in `0.0..=1.0`, `None` if never opened.
     pub progress: Option<f32>,
+    /// Where the reader left off (a format-specific locator).
+    pub location: Option<String>,
 }
 
 impl Book {

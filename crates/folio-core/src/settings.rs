@@ -17,6 +17,99 @@ pub enum LibraryView {
     List,
 }
 
+/// Page colors of the reader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReaderTheme {
+    /// White by day, Night in dark mode.
+    #[default]
+    Auto,
+    /// Black on white.
+    White,
+    /// Warm off-white paper.
+    Paper,
+    /// Brown on sepia.
+    Sepia,
+    /// Light text on gray.
+    Gray,
+    /// Soft light text on near-black.
+    Night,
+}
+
+impl ReaderTheme {
+    /// All themes, in picker order.
+    pub const ALL: [ReaderTheme; 6] = [
+        ReaderTheme::Auto,
+        ReaderTheme::White,
+        ReaderTheme::Paper,
+        ReaderTheme::Sepia,
+        ReaderTheme::Gray,
+        ReaderTheme::Night,
+    ];
+
+    /// Picker label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            ReaderTheme::Auto => "Auto",
+            ReaderTheme::White => "White",
+            ReaderTheme::Paper => "Paper",
+            ReaderTheme::Sepia => "Sepia",
+            ReaderTheme::Gray => "Gray",
+            ReaderTheme::Night => "Night",
+        }
+    }
+}
+
+/// How pages are presented.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReadingMode {
+    /// Turn pages.
+    #[default]
+    Paged,
+    /// Scroll continuously.
+    Scroll,
+}
+
+/// Reader typography and layout preferences.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReaderSettings {
+    /// Page colors.
+    pub theme: ReaderTheme,
+    /// Font family name; empty for the default serif.
+    pub font: String,
+    /// Base font size in points.
+    pub font_size: f32,
+    /// Line height as a multiple of the font size.
+    pub line_spacing: f32,
+    /// Justify body text.
+    pub justify: bool,
+    /// Paged or scrolling.
+    pub mode: ReadingMode,
+    /// Show two pages side by side when the window is wide enough.
+    pub two_pages: bool,
+}
+
+impl ReaderSettings {
+    /// Smallest and largest font sizes offered.
+    pub const FONT_SIZES: std::ops::RangeInclusive<f32> = 12.0..=40.0;
+}
+
+impl Default for ReaderSettings {
+    fn default() -> Self {
+        Self {
+            theme: ReaderTheme::Auto,
+            font: String::new(),
+            font_size: 19.0,
+            line_spacing: 1.45,
+            justify: true,
+            mode: ReadingMode::Paged,
+            two_pages: true,
+        }
+    }
+}
+
 /// Persisted user settings. Unknown or missing keys fall back to defaults.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -29,6 +122,8 @@ pub struct Settings {
     pub sort: Sort,
     /// Grid or list presentation.
     pub view: LibraryView,
+    /// Reader preferences.
+    pub reader: ReaderSettings,
 }
 
 impl Default for Settings {
@@ -38,6 +133,7 @@ impl Default for Settings {
             watch_folder: None,
             sort: Sort::default(),
             view: LibraryView::default(),
+            reader: ReaderSettings::default(),
         }
     }
 }
@@ -99,13 +195,21 @@ mod tests {
             watch_folder: Some("/books".into()),
             sort: Sort::Author,
             view: LibraryView::List,
+            reader: ReaderSettings {
+                theme: ReaderTheme::Sepia,
+                font: "Charter".into(),
+                mode: ReadingMode::Scroll,
+                ..ReaderSettings::default()
+            },
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path).unwrap(), s);
 
-        std::fs::write(&path, "view = \"list\"\n").unwrap();
+        std::fs::write(&path, "view = \"list\"\n[reader]\nfont_size = 24.0\n").unwrap();
         let partial = Settings::load(&path).unwrap();
         assert_eq!(partial.view, LibraryView::List);
+        assert_eq!(partial.reader.font_size, 24.0);
+        assert!(partial.reader.justify);
         assert!(partial.copy_to_library);
     }
 }
