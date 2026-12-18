@@ -1,0 +1,23 @@
+[package]
+name = "folio-audio"
+description = "Audiobook playback engine for Folio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[features]
+# Opus files, through libopus. Building it needs CMake; `cargo xtask bundle` turns it on.
+opus = ["dep:symphonia-adapter-libopus"]
+
+[dependencies]
+rodio.workspace = true
+symphonia.workspace = true
+symphonia-adapter-libopus = { workspace = true, optional = true }
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true
