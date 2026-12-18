@@ -6,24 +6,26 @@ use std::time::Duration;
 
 use folio_aqua::controls::{borderless_button_style, switch};
 use folio_aqua::icon::{Icon, icon};
-use folio_aqua::overlay::popover;
+use folio_aqua::image_view::image_viewer;
+use folio_aqua::overlay::{menu_item, popover};
 use folio_aqua::theme::{tokens, ui_font, ui_font_weight};
 use folio_aqua::tokens::text_size;
 use folio_aqua::window::{TrafficLight, has_native_traffic_lights, resize_frame, traffic_lights};
 use folio_core::{Book, ReaderSettings, ReaderTheme, ReadingMode};
-use folio_layout::content::Link;
-use folio_layout::widget::{flow, page};
+use folio_layout::content::{BlockKind, Link};
+use folio_layout::widget::{PageView, Pointer, Press, flow, page};
 use folio_layout::{ChapterLayout, Locator, Typography};
 use iced::futures::channel::mpsc;
 use iced::widget::{
     Column, button, column, container, mouse_area, row, scrollable, slider, space, text,
 };
 use iced::{
-    Alignment, Background, Border, Color, Element, Font, Length, Padding, Size, Task, Theme, font,
-    keyboard, window,
+    Alignment, Background, Border, Color, Element, Font, Length, Padding, Point, Size, Task, Theme,
+    font, keyboard, window,
 };
 
 use crate::fonts;
+use crate::selection::{Click, Drag, Selection};
 
 /// Height of the reader toolbar.
 const TOOLBAR: f32 = 52.0;
@@ -49,6 +51,13 @@ const SCROLL_TOP: f32 = 24.0;
 const SECTION_GAP: f32 = 56.0;
 /// Room left above the target of a jump in continuous scrolling.
 const JUMP_MARGIN: f32 = 16.0;
+
+/// Pause between steps while a drag past the edge scrolls the view.
+const DRAG_SCROLL_STEP: Duration = Duration::from_millis(30);
+/// Width of the context menu's entries.
+const MENU_WIDTH: f32 = 170.0;
+/// Highlight of selected text: a tint that stays readable on every theme.
+const SELECTION: Color = Color::from_rgba(0.18, 0.48, 0.96, 0.32);
 
 /// Line spacing presets: label and multiple.
 pub const LINE_SPACINGS: [(&str, f32); 3] = [("Compact", 1.25), ("Normal", 1.45), ("Relaxed", 1.7)];
@@ -170,7 +179,16 @@ pub enum Message {
     Next,
     Previous,
     GoTo(Locator),
-    Link(Link),
+    /// The pointer pressed, dragged or released on a page.
+    Pointer(Pointer),
+    /// Scrolls one step further while a selection is dragged past the edge.
+    DragScroll,
+    Copy,
+    SelectSection,
+    /// Closes the context menu.
+    CloseMenu,
+    ClearSelection,
+    CloseImage,
     TogglePanel(Panel),
     ClosePanel,
     Slide(f32),
@@ -245,6 +263,14 @@ pub struct Reader {
     pub focused: bool,
     /// Restore the scroll position once the current chapter is laid out.
     scroll_pending: bool,
+    /// Scroll offset of the scrolling view.
+    scroll_offset: f32,
+    selection: Option<Selection>,
+    drag: Option<Drag>,
+    /// Where the context menu is open.
+    menu: Option<Point>,
+    /// The image shown enlarged, and its size in pixels.
+    image: Option<(iced::widget::image::Handle, Size)>,
 }
 
 impl Reader {
@@ -268,6 +294,11 @@ impl Reader {
             slider: None,
             focused: true,
             scroll_pending: true,
+            scroll_offset: 0.0,
+            selection: None,
+            drag: None,
+            menu: None,
+            image: None,
         }
     }
 
@@ -590,6 +621,166 @@ impl Reader {
         Task::none()
     }
 
+    /// The pages on screen, left to right: book-wide pages once everything is laid
+    /// out; until then, the current chapter's.
+    fn shown_pages(&self, settings: &ReaderSettings) -> [Option<(&Arc<ChapterLayout>, usize)>; 2] {
+        if let Some(first) = self.first_shown_global(settings) {
+            [self.page_at_global(first), self.page_at_global(first + 1)]
+        } else if let Some(layout) = self.current() {
+            let first = self.first_shown(layout, settings);
+            [first, first + 1].map(|i| (i < layout.pages.len()).then_some((layout, i)))
+        } else {
+            [None, None]
+        }
+    }
+
+    /// The text position under the dragged pointer. The pressed page tells where
+    /// it is in the window, and from that where every other page is; pointers
+    /// outside the pages find the nearest text.
+    fn position_under(&self, drag: &Drag, settings: &ReaderSettings) -> Option<Locator> {
+        let (pointer, press) = (drag.pointer, &drag.press);
+        if settings.mode == ReadingMode::Scroll {
+            let bottom = (self.size.height - FOOTER).max(TOOLBAR);
+            let y = pointer.y.clamp(TOOLBAR, bottom) + self.scroll_offset;
+            let x = pointer.x - press.origin.x;
+            if !self.continuous(settings) {
+                let layout = self.layouts.get(press.at.chapter)?.as_ref()?;
+                return layout.position_at(Point::new(x, y - press.origin.y));
+            }
+            let tops = self.section_tops();
+            let shift = press.origin.y - tops.get(press.at.chapter)?;
+            let chapter = tops
+                .iter()
+                .rposition(|top| top + shift - SECTION_GAP / 2.0 <= y)
+                .unwrap_or(0);
+            let layout = self.layouts.get(chapter)?.as_ref()?;
+            return layout.position_at(Point::new(x, y - shift - tops[chapter]));
+        }
+        let shown = self.shown_pages(settings);
+        let pressed = shown.iter().position(|page| {
+            page.is_some_and(|(l, i)| l.chapter == press.at.chapter && i == press.page)
+        })?;
+        let stride = self.column(settings).width + GUTTER;
+        let left = press.origin.x - if pressed == 1 { stride } else { 0.0 };
+        let second =
+            self.spread(settings) && shown[1].is_some() && pointer.x > left + stride - GUTTER / 2.0;
+        let (layout, index) = shown[usize::from(second)]?;
+        let page = layout.pages.get(index)?;
+        let last = (page.bottom - 0.5).max(page.top);
+        layout.position_at(Point::new(
+            pointer.x - left - if second { stride } else { 0.0 },
+            (pointer.y - press.origin.y + page.top).clamp(page.top, last),
+        ))
+    }
+
+    /// Extends the selection to the dragged pointer.
+    fn extend_selection(&mut self, settings: &ReaderSettings) {
+        if let Some(drag) = &self.drag
+            && drag.moved
+            && let Some(at) = self.position_under(drag, settings)
+            && let Document::Ready(doc) = &self.document
+            && let Some(selection) = &mut self.selection
+        {
+            drag.extend(selection, doc, at);
+        }
+    }
+
+    /// How far to scroll for a drag past the top or bottom edge, faster further out.
+    fn drag_scroll(&self, settings: &ReaderSettings) -> Option<f32> {
+        let drag = self.drag.as_ref().filter(|d| d.moved)?;
+        let bottom = self.size.height - FOOTER;
+        let past = if drag.pointer.y < TOOLBAR {
+            drag.pointer.y - TOOLBAR
+        } else {
+            (drag.pointer.y - bottom).max(0.0)
+        };
+        (settings.mode == ReadingMode::Scroll && past != 0.0)
+            .then(|| past.signum() * (past.abs() * 0.5).clamp(3.0, 40.0))
+    }
+
+    /// Where a press is in the window: inside the scroll view its position moves
+    /// with the content.
+    fn window_position(&mut self, press: &Press, settings: &ReaderSettings) -> Point {
+        if settings.mode == ReadingMode::Scroll {
+            self.scroll_offset = press.viewport.y - TOOLBAR;
+            Point::new(press.position.x, press.position.y - self.scroll_offset)
+        } else {
+            press.position
+        }
+    }
+
+    fn pointer(&mut self, pointer: Pointer, settings: &ReaderSettings) -> Option<Task<Message>> {
+        let doc = Arc::clone(self.document()?);
+        match pointer {
+            Pointer::Press(press) => {
+                let from = self.window_position(&press, settings);
+                let (drag, selection) = Drag::start(press, from, &doc, self.selection);
+                self.drag = Some(drag);
+                self.selection = Some(selection);
+            }
+            Pointer::Drag(position) => {
+                self.drag.as_mut()?.move_to(position);
+                self.extend_selection(settings);
+                if self.drag_scroll(settings).is_some() && !self.drag.as_ref()?.scrolling {
+                    self.drag.as_mut()?.scrolling = true;
+                    return Some(Task::done(Message::DragScroll));
+                }
+            }
+            Pointer::Release => match self.drag.take()?.click()? {
+                Click::Follow(link) => return self.follow(&link, settings),
+                Click::ZoomImage(at) => {
+                    let block = doc.chapters.get(at.chapter)?.content.blocks.get(at.block)?;
+                    if let BlockKind::Image { path, .. } = &block.kind {
+                        let picture = doc.pictures.get(path)?;
+                        #[allow(clippy::cast_precision_loss)]
+                        let size = Size::new(picture.width as f32, picture.height as f32);
+                        self.image = Some((picture.handle.clone(), size));
+                    }
+                }
+            },
+            Pointer::Menu(press) => {
+                let position = self.window_position(&press, settings);
+                // Like everywhere on the Mac: outside the selection, a right-click
+                // selects the word it is on.
+                if !self.selection.is_some_and(|s| s.contains(press.at)) {
+                    let (start, end) = doc.word_range(press.at);
+                    self.selection = Some(Selection::new(start, end));
+                }
+                self.menu = Some(position);
+            }
+        }
+        None
+    }
+
+    fn follow(&mut self, link: &Link, settings: &ReaderSettings) -> Option<Task<Message>> {
+        if let Link::External(url) = link {
+            if link.is_followable() {
+                open_externally(url.clone());
+            }
+            return None;
+        }
+        let target = self.document()?.resolve(link)?;
+        Some(self.go_to(target, settings))
+    }
+
+    /// The selected text, ready for the clipboard.
+    fn selected_text(&self) -> Option<String> {
+        let (start, end) = self.selection?.range()?;
+        let text = self.document()?.text_between(start, end);
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// Makes a page selectable and shows the selection on it.
+    fn interactive<'a>(
+        &self,
+        view: PageView<'a, Message>,
+        colors: Palette,
+    ) -> PageView<'a, Message> {
+        view.color(colors.text)
+            .on_pointer(Message::Pointer)
+            .selection(self.selection.and_then(|s| s.range()), SELECTION)
+    }
+
     /// Restores the scroll position after the next frame, once the scroll view
     /// shows the chapter's content.
     fn schedule_restore() -> Task<Message> {
@@ -674,15 +865,48 @@ impl Reader {
                 self.panel = None;
                 outcome.task = Some(self.go_to(locator, settings));
             }
-            Message::Link(link) => {
-                if let Link::External(url) = &link {
-                    if link.is_followable() {
-                        open_externally(url.clone());
-                    }
-                } else if let Some(target) = self.document().and_then(|d| d.resolve(&link)) {
-                    outcome.task = Some(self.go_to(target, settings));
+            Message::Pointer(pointer) => outcome.task = self.pointer(pointer, settings),
+            Message::DragScroll => {
+                let step = self.drag_scroll(settings);
+                if let Some(dy) = step {
+                    outcome.task = Some(Task::batch([
+                        iced::widget::operation::scroll_by(
+                            SCROLL_ID,
+                            scrollable::AbsoluteOffset { x: 0.0, y: dy },
+                        ),
+                        Task::perform(
+                            crate::app::blocking(|| std::thread::sleep(DRAG_SCROLL_STEP)),
+                            |()| Message::DragScroll,
+                        ),
+                    ]));
+                } else if let Some(drag) = &mut self.drag {
+                    drag.scrolling = false;
                 }
             }
+            Message::Copy => {
+                self.menu = None;
+                outcome.task = self.selected_text().map(iced::clipboard::write);
+            }
+            Message::SelectSection => {
+                self.menu = None;
+                let chapter = self.location.chapter;
+                if let Some(blocks) = self
+                    .document()
+                    .and_then(|d| d.chapters.get(chapter))
+                    .map(|c| &c.content.blocks)
+                    && let Some(last) = blocks.last()
+                {
+                    let end = Locator {
+                        chapter,
+                        block: blocks.len() - 1,
+                        offset: last.len(),
+                    };
+                    self.selection = Some(Selection::new(Locator::chapter(chapter), end));
+                }
+            }
+            Message::CloseMenu => self.menu = None,
+            Message::ClearSelection => self.selection = None,
+            Message::CloseImage => self.image = None,
             Message::TogglePanel(panel) => {
                 self.panel = (self.panel != Some(panel)).then_some(panel);
             }
@@ -699,6 +923,9 @@ impl Reader {
                 }
             }
             Message::Scrolled(offset) => {
+                self.scroll_offset = offset;
+                // The text moved under the pointer.
+                self.extend_selection(settings);
                 if !self.scroll_pending
                     && let Some(locator) = self.locator_at_offset(offset, settings)
                 {
@@ -814,8 +1041,12 @@ impl Reader {
             keyboard::Key::Named(Named::ArrowRight) if !paged => Some(Message::Next),
             keyboard::Key::Named(Named::ArrowLeft) if !paged => Some(Message::Previous),
             keyboard::Key::Named(Named::Escape) => {
-                if self.panel.is_some() {
+                if self.menu.is_some() {
+                    Some(Message::CloseMenu)
+                } else if self.panel.is_some() {
                     Some(Message::ClosePanel)
+                } else if self.selection.is_some_and(|s| s.range().is_some()) {
+                    Some(Message::ClearSelection)
                 } else {
                     None
                 }
@@ -840,6 +1071,8 @@ impl Reader {
             keyboard::Key::Character("t" | "†") if modifiers.command() && modifiers.alt() => {
                 Some(Message::TogglePanel(Panel::Contents))
             }
+            keyboard::Key::Character("c") if modifiers.command() => Some(Message::Copy),
+            keyboard::Key::Character("a") if modifiers.command() => Some(Message::SelectSection),
             keyboard::Key::Character("w") if modifiers.command() => Some(Message::Close),
             _ => None,
         }
@@ -913,12 +1146,34 @@ impl Reader {
             ),
         };
         screen = popover(screen, panel, align, offset, Message::ClosePanel);
+        screen = self.context_menu(screen);
+        screen = image_viewer(screen, self.image.clone(), Message::CloseImage);
 
         if has_native_traffic_lights() {
             screen
         } else {
             resize_frame(screen, Message::ResizeWindow)
         }
+    }
+
+    /// The right-click menu, kept inside the window.
+    fn context_menu<'a>(&self, screen: Element<'a, Message>) -> Element<'a, Message> {
+        let at = self.menu.unwrap_or(Point::ORIGIN);
+        let menu = self.menu.map(|_| {
+            let copy = self.selected_text().map(|_| Message::Copy);
+            column![
+                menu_item("Copy", false, copy),
+                menu_item("Select Section", false, Some(Message::SelectSection)),
+            ]
+            .width(MENU_WIDTH)
+            .into()
+        });
+        let offset = Padding {
+            top: at.y.min(self.size.height - 100.0).max(0.0),
+            left: at.x.min(self.size.width - MENU_WIDTH - 40.0).max(0.0),
+            ..Padding::ZERO
+        };
+        popover(screen, menu, Alignment::Start, offset, Message::CloseMenu)
     }
 
     fn toolbar(&self, colors: Palette) -> Element<'_, Message> {
@@ -1050,15 +1305,8 @@ impl Reader {
             return centered_note("Laying out pages…", colors);
         };
         let column = layout.column;
-        // Book-wide pages once everything is laid out; until then, this chapter's.
-        let shown: [Option<(&Arc<ChapterLayout>, usize)>; 2] =
-            if let Some(first) = self.first_shown_global(settings) {
-                [self.page_at_global(first), self.page_at_global(first + 1)]
-            } else {
-                let first = self.first_shown(layout, settings);
-                [first, first + 1].map(|i| (i < layout.pages.len()).then_some((layout, i)))
-            };
-        let page_at = |shown| page_slot(shown, column, colors);
+        let shown = self.shown_pages(settings);
+        let page_at = |shown| self.page_slot(shown, column, colors);
         let mut pages = row![page_at(shown[0])].align_y(Alignment::Start);
         if self.spread(settings) {
             pages = pages.push(space().width(GUTTER)).push(page_at(shown[1]));
@@ -1073,6 +1321,23 @@ impl Reader {
         ]
         .height(Length::Fill)
         .into()
+    }
+
+    /// One page of a spread: page `index` of a chapter layout, or blank space.
+    fn page_slot<'a>(
+        &self,
+        shown: Option<(&'a Arc<ChapterLayout>, usize)>,
+        column: Size,
+        colors: Palette,
+    ) -> Element<'a, Message> {
+        let content: Element<'a, Message> = match shown {
+            Some((layout, index)) => self.interactive(page(layout, index), colors).into(),
+            None => space().into(),
+        };
+        container(content)
+            .width(column.width)
+            .height(column.height)
+            .into()
     }
 
     fn scrolling<'a>(
@@ -1092,7 +1357,7 @@ impl Reader {
                 .iter()
                 .flatten()
                 .map(|layout| -> Element<'a, Message> {
-                    container(flow(layout).color(colors.text).on_link(Message::Link))
+                    container(self.interactive(flow(layout), colors))
                         .width(layout.column.width)
                         .into()
                 });
@@ -1122,10 +1387,8 @@ impl Reader {
         if chapter > 0 {
             content = content.push(nav_link("Previous Chapter", colors, Message::Previous));
         }
-        content = content.push(
-            container(flow(layout).color(colors.text).on_link(Message::Link))
-                .width(layout.column.width),
-        );
+        content = content
+            .push(container(self.interactive(flow(layout), colors)).width(layout.column.width));
         if chapter + 1 < doc.chapters.len() {
             content = content.push(nav_link("Next Chapter", colors, Message::Next));
         }
@@ -1196,25 +1459,6 @@ impl Reader {
         .max_width(300)
         .into()
     }
-}
-
-/// One page of a spread: page `index` of a chapter layout, or blank space.
-fn page_slot(
-    shown: Option<(&Arc<ChapterLayout>, usize)>,
-    column: Size,
-    colors: Palette,
-) -> Element<'_, Message> {
-    let content: Element<'_, Message> = match shown {
-        Some((layout, index)) => page(layout, index)
-            .color(colors.text)
-            .on_link(Message::Link)
-            .into(),
-        None => space().into(),
-    };
-    container(content)
-        .width(column.width)
-        .height(column.height)
-        .into()
 }
 
 fn percent(value: f32) -> String {
@@ -1693,6 +1937,144 @@ mod tests {
             "scrolls back to the spot"
         );
         assert_eq!(reader.location.chapter, 1);
+    }
+
+    /// Presses the start of the text at `at`, on a page whose corner is `origin`.
+    fn press(reader: &Reader, at: Locator, page: usize, origin: Point) -> Press {
+        let layout = reader.layouts[at.chapter].as_ref().unwrap();
+        let y = layout.y_of(at) - layout.pages[page].top + 5.0;
+        Press {
+            at,
+            link: None,
+            image: false,
+            clicks: 1,
+            extend: false,
+            position: Point::new(origin.x, origin.y + y),
+            origin,
+            viewport: iced::Rectangle::new(Point::new(0.0, TOOLBAR), reader.size),
+            page,
+        }
+    }
+
+    fn at(chapter: usize, block: usize, offset: usize) -> Locator {
+        Locator {
+            chapter,
+            block,
+            offset,
+        }
+    }
+
+    #[test]
+    fn dragging_selects_across_the_pages_of_a_spread() {
+        // The spread shows the title section on the left and chapter 1 on the right.
+        let (mut reader, mut settings) = laid_out(&[1, 3]);
+        let left = Point::new(90.0, 60.0);
+        let right = left.x + reader.column(&settings).width + GUTTER;
+        let start = press(&reader, at(0, 0, 0), 0, left);
+        let y = start.position.y;
+        reader.update(Message::Pointer(Pointer::Press(start)), &mut settings);
+        assert_eq!(reader.selected_text(), None, "a click selects nothing");
+        let drag = Message::Pointer(Pointer::Drag(Point::new(right + 400.0, y)));
+        reader.update(drag, &mut settings);
+        assert_eq!(reader.selected_text().as_deref(), Some("Page.\n\nPage."));
+        reader.update(Message::Pointer(Pointer::Release), &mut settings);
+        assert!(reader.drag.is_none());
+        assert_eq!(reader.selected_text().as_deref(), Some("Page.\n\nPage."));
+
+        // The same from right to left, ending above and left of the page.
+        let origin = Point::new(right, left.y);
+        let mut start = press(&reader, at(1, 0, 4), 0, origin);
+        start.position.x += 30.0;
+        reader.update(Message::Pointer(Pointer::Press(start)), &mut settings);
+        let drag = Message::Pointer(Pointer::Drag(Point::new(2.0, 2.0)));
+        reader.update(drag, &mut settings);
+        assert_eq!(reader.selected_text().as_deref(), Some("Page.\n\nPage"));
+    }
+
+    #[test]
+    fn dragging_selects_across_sections_when_scrolling() {
+        let (mut reader, mut settings) = laid_out_with(&[1, 2, 1], scrolling());
+        // Scrolled 10 px down: the section tops are where the view puts them.
+        let tops = reader.section_tops();
+        let origin = Point::new(200.0, TOOLBAR + tops[1]);
+        let mut start = press(&reader, at(1, 0, 0), 0, origin);
+        start.viewport.y = TOOLBAR + 10.0;
+        reader.update(Message::Pointer(Pointer::Press(start)), &mut settings);
+        assert!((reader.scroll_offset - 10.0).abs() < 1e-3);
+        let y = TOOLBAR + tops[2] + 5.0 - 10.0;
+        let drag = Message::Pointer(Pointer::Drag(Point::new(900.0, y)));
+        reader.update(drag, &mut settings);
+        assert_eq!(
+            reader.selected_text().as_deref(),
+            Some("Page.\n\nPage.\n\nPage.")
+        );
+        // Past the bottom edge the view scrolls, and keeps going on its own.
+        assert_eq!(reader.drag_scroll(&settings), None);
+        let below = Message::Pointer(Pointer::Drag(Point::new(300.0, reader.size.height)));
+        assert!(reader.update(below, &mut settings).task.is_some());
+        assert!(reader.drag_scroll(&settings).is_some_and(|dy| dy > 0.0));
+        let above = Message::Pointer(Pointer::Drag(Point::new(300.0, 0.0)));
+        reader.update(above, &mut settings);
+        assert!(reader.drag_scroll(&settings).is_some_and(|dy| dy < 0.0));
+        reader.update(Message::Pointer(Pointer::Release), &mut settings);
+        assert_eq!(reader.drag_scroll(&settings), None);
+    }
+
+    #[test]
+    fn links_follow_clicks_but_not_drags() {
+        let (mut reader, mut settings) = laid_out(&[1, 3]);
+        let origin = Point::new(90.0, 60.0);
+        let mut link = press(&reader, at(0, 0, 0), 0, origin);
+        link.link = Some(Link::Internal {
+            path: "c1.xhtml".into(),
+            fragment: None,
+        });
+        let from = link.position;
+        reader.update(
+            Message::Pointer(Pointer::Press(link.clone())),
+            &mut settings,
+        );
+        let drag = Pointer::Drag(Point::new(from.x + 60.0, from.y));
+        reader.update(Message::Pointer(drag), &mut settings);
+        reader.update(Message::Pointer(Pointer::Release), &mut settings);
+        assert_eq!(reader.location.chapter, 0, "selecting a link's text stays");
+        assert!(reader.selected_text().is_some());
+
+        reader.update(Message::Pointer(Pointer::Press(link)), &mut settings);
+        // A hand that shakes a little still clicks.
+        let drag = Pointer::Drag(Point::new(from.x + 1.0, from.y + 1.0));
+        reader.update(Message::Pointer(drag), &mut settings);
+        reader.update(Message::Pointer(Pointer::Release), &mut settings);
+        assert_eq!(reader.location.chapter, 1);
+    }
+
+    #[test]
+    fn clicks_select_words_and_extend() {
+        let (mut reader, mut settings) = laid_out(&[2]);
+        let origin = Point::new(90.0, 60.0);
+        let mut double = press(&reader, at(0, 0, 1), 0, origin);
+        double.clicks = 2;
+        reader.update(Message::Pointer(Pointer::Press(double)), &mut settings);
+        reader.update(Message::Pointer(Pointer::Release), &mut settings);
+        assert_eq!(reader.selected_text().as_deref(), Some("Page"));
+        // Shift-click extends it, here to the next page.
+        let mut shift = press(&reader, at(0, 1, 2), 1, origin);
+        shift.extend = true;
+        reader.update(Message::Pointer(Pointer::Press(shift)), &mut settings);
+        reader.update(Message::Pointer(Pointer::Release), &mut settings);
+        assert_eq!(reader.selected_text().as_deref(), Some("Page.\n\nPa"));
+        // A right-click inside keeps the selection; copying closes the menu.
+        let menu = press(&reader, at(0, 0, 2), 0, origin);
+        reader.update(Message::Pointer(Pointer::Menu(menu)), &mut settings);
+        assert!(reader.menu.is_some());
+        assert_eq!(reader.selected_text().as_deref(), Some("Page.\n\nPa"));
+        assert!(reader.update(Message::Copy, &mut settings).task.is_some());
+        assert!(reader.menu.is_none());
+        reader.update(Message::ClearSelection, &mut settings);
+        assert!(reader.update(Message::Copy, &mut settings).task.is_none());
+        // ⌘A takes the whole section.
+        reader.update(Message::SelectSection, &mut settings);
+        assert_eq!(reader.selected_text().as_deref(), Some("Page.\n\nPage."));
     }
 
     #[test]

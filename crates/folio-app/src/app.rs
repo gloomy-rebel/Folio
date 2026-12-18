@@ -752,7 +752,7 @@ impl Folio {
             } else {
                 "Audiobooks"
             };
-            let release = if book.kind == Kind::Pdf { "0.7" } else { "0.8" };
+            let release = if book.kind == Kind::Pdf { "0.8" } else { "0.9" };
             return self.show_toast(format!("{kind} open in Folio {release}."));
         }
         if let Err(e) = library.mark_opened(id) {

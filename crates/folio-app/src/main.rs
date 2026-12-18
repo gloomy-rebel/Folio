@@ -6,6 +6,7 @@ mod app;
 mod fonts;
 mod reader;
 mod section;
+mod selection;
 mod view;
 mod watch;
 
