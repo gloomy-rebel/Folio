@@ -74,6 +74,7 @@ pub enum ReadingMode {
 /// Reader typography and layout preferences.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+#[allow(clippy::struct_excessive_bools)] // independent on/off preferences
 pub struct ReaderSettings {
     /// Page colors.
     pub theme: ReaderTheme,
