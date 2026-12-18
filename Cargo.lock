@@ -1116,7 +1116,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "folio-app"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "folio-aqua",
@@ -1134,20 +1134,21 @@ dependencies = [
 
 [[package]]
 name = "folio-aqua"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "iced",
 ]
 
 [[package]]
 name = "folio-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "blake3",
  "directories",
  "folio-formats",
  "rusqlite",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "time",
@@ -1159,7 +1160,7 @@ dependencies = [
 
 [[package]]
 name = "folio-formats"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "image",
  "lofty",
@@ -1171,7 +1172,7 @@ dependencies = [
 
 [[package]]
 name = "folio-layout"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "folio-formats",
  "html5ever",
@@ -1881,6 +1882,12 @@ checksum = "2b192c782037fadd9cfa75548310488aabdbf3d2da73885b31bd0abd03351285"
 dependencies = [
  "either",
 ]
+
+[[package]]
+name = "itoa"
+version = "1.0.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jni"
@@ -3791,6 +3798,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde_json"
+version = "1.0.157"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
+dependencies = [
+ "itoa",
+ "memchr",
+ "serde",
+ "serde_core",
+ "zmij",
+]
+
+[[package]]
 name = "serde_repr"
 version = "0.1.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5483,7 +5503,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "resvg",
  "tempfile",
@@ -5692,6 +5712,12 @@ name = "zlib-rs"
 version = "0.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e4ed0bf7436019eef56a2c8f4a7a7b420b63852ef94040b93a82877682feb14"
+
+[[package]]
+name = "zmij"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zopfli"
