@@ -35,6 +35,8 @@ const PANEL_WIDTH: f32 = 320.0;
 /// What the side panel lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
+    /// Thumbnails of a PDF's pages.
+    Pages,
     #[default]
     Contents,
     Bookmarks,
@@ -131,6 +133,28 @@ impl Notes {
         corrected
     }
 
+    /// Places the annotations on a page whose text has just become known.
+    pub(super) fn place_page(&mut self, doc: &Book, page: usize) {
+        let mut found = false;
+        for placed in self.placed.iter_mut().filter(|p| p.range.is_none()) {
+            let a = &placed.annotation;
+            if let (Ok(start), Ok(end)) = (a.start.parse::<Locator>(), a.end.parse::<Locator>())
+                && end.chapter == page
+                && doc.anchor_text(start, end) == a.anchor
+            {
+                placed.range = Some((start, end));
+                found = true;
+            }
+        }
+        if found {
+            self.sort();
+        }
+    }
+
+    pub(super) fn shows_pages(&self) -> bool {
+        self.tab == Tab::Pages
+    }
+
     fn sort(&mut self) {
         self.placed
             .sort_by_key(|p| (p.range.is_none(), p.range, p.annotation.created_at));
@@ -204,6 +228,22 @@ impl Reader {
             block: 0,
             offset: 0,
         };
+        if let Some(pdf) = &self.pdf {
+            let (first, last) = pdf.visible_pages()?;
+            let first = if settings.pdf_layout == folio_core::PdfLayout::Continuous {
+                // The page being read, not the rest of the one before it.
+                pdf.page().max(first)
+            } else {
+                first
+            };
+            let last = last.min(first + 1);
+            let last = if settings.pdf_layout == folio_core::PdfLayout::Double {
+                last
+            } else {
+                first
+            };
+            return Some((Locator::chapter(first), Locator::chapter(last + 1)));
+        }
         if settings.mode == ReadingMode::Scroll {
             let height = (self.size.height - TOOLBAR - FOOTER).max(0.0);
             let start = self.locator_at_offset(self.scroll_offset, settings)?;
@@ -428,6 +468,14 @@ impl Reader {
         ))
     }
 
+    /// Searches again, after more of the text has become known.
+    pub(super) fn repeat_search(&mut self) -> Option<Task<Message>> {
+        let current = self.notes.search.current;
+        let task = self.search_for(self.notes.search.query.clone());
+        self.notes.search.current = current;
+        task
+    }
+
     fn step_search(&mut self, forward: bool, settings: &ReaderSettings) -> Option<Task<Message>> {
         let found = &self.notes.search.found;
         let count = found.len();
@@ -503,7 +551,12 @@ impl Reader {
             }
             M::ToggleBookmark => self.toggle_bookmark(settings, outcome),
             M::CloseBar => self.notes.bar = None,
-            M::ShowTab(tab) => self.notes.tab = tab,
+            M::ShowTab(tab) => {
+                self.notes.tab = tab;
+                if tab == Tab::Pages {
+                    outcome.task = self.scroll_thumbnails();
+                }
+            }
             M::OpenSearch => {
                 self.notes.bar = None;
                 self.panel = Some(Panel::Search);
@@ -558,6 +611,15 @@ impl Reader {
         chapter: usize,
         colors: Palette,
     ) -> PageView<'a, Message> {
+        let (marks, flags) = self.marks_on(chapter, colors);
+        view.color(colors.text)
+            .on_pointer(Message::Pointer)
+            .marks(marks)
+            .flags(flags)
+    }
+
+    /// Marks, matches and the selection in a chapter, and signs for its margin.
+    pub(super) fn marks_on(&self, chapter: usize, colors: Palette) -> (Vec<Mark>, Vec<Flag>) {
         let touches = |(s, e): (Locator, Locator)| s.chapter <= chapter && chapter <= e.chapter;
         let mut marks = Vec::new();
         let mut flags = Vec::new();
@@ -615,10 +677,7 @@ impl Reader {
                 style: MarkStyle::Selection,
             });
         }
-        view.color(colors.text)
-            .on_pointer(Message::Pointer)
-            .marks(marks)
-            .flags(flags)
+        (marks, flags)
     }
 
     /// Lays the bar or menu and the note editor over `screen`.
@@ -776,12 +835,13 @@ impl Reader {
     /// The panel with contents, bookmarks and notes.
     pub(super) fn side_panel<'a>(&'a self, doc: &'a Book) -> Element<'a, Message> {
         let tab = self.notes.tab;
-        let tabs = [
+        let pages = self.pdf.as_ref().map(|_| ("Pages", Tab::Pages));
+        let tabs = pages.into_iter().chain([
             ("Contents", Tab::Contents),
             ("Bookmarks", Tab::Bookmarks),
             ("Notes", Tab::Notes),
-        ]
-        .map(|(label, value)| {
+        ]);
+        let tabs = tabs.map(|(label, value)| {
             button(plain(label).size(text_size::CALLOUT + 1.0).center())
                 .width(Length::Fill)
                 .padding([4, 0])
@@ -796,6 +856,10 @@ impl Reader {
                 .into()
         });
         let content = match tab {
+            Tab::Pages => match &self.pdf {
+                Some(pdf) => self.thumbnails(pdf),
+                None => space().into(),
+            },
             Tab::Contents => self.contents_list(doc),
             Tab::Bookmarks => self.annotation_list(doc, true),
             Tab::Notes => self.annotation_list(doc, false),
@@ -836,10 +900,10 @@ impl Reader {
         for p in listed {
             let title = match p.range {
                 Some((start, _)) => chapter_title(doc, start),
-                None => "No longer in this book",
+                None => "No longer in this book".to_owned(),
             };
-            if chapter != Some(title) {
-                chapter = Some(title);
+            if chapter.as_ref() != Some(&title) {
+                chapter = Some(title.clone());
                 entries = entries.push(container(small(title)).padding(Padding {
                     top: 8.0,
                     bottom: 2.0,
@@ -894,8 +958,8 @@ impl Reader {
         });
         for (i, m) in search.found.iter().enumerate() {
             let title = chapter_title(doc, m.start);
-            if chapter != Some(title) {
-                chapter = Some(title);
+            if chapter.as_ref() != Some(&title) {
+                chapter = Some(title.clone());
                 results = results.push(container(small(title)).padding([6, 8]));
             }
             let spans = iced::widget::rich_text![
@@ -959,10 +1023,13 @@ impl Reader {
 /// The note editor's text field.
 const NOTE_ID: &str = "reader-note";
 
-/// The title of the chapter at `at`.
-pub(crate) fn chapter_title(doc: &Book, at: Locator) -> &str {
+/// The title of the chapter at `at`, or the page of a document with fixed pages.
+pub(crate) fn chapter_title(doc: &Book, at: Locator) -> String {
+    if doc.paged {
+        return format!("Page {}", at.chapter + 1);
+    }
     doc.contents_at(at)
-        .map_or("", |i| doc.contents[i].title.as_str())
+        .map_or_else(String::new, |i| doc.contents[i].title.clone())
 }
 
 /// A book's annotations as exported: in reading order with their chapters.
@@ -978,8 +1045,8 @@ pub(crate) fn in_reading_order<'a>(
     entries
         .into_iter()
         .map(|(at, a)| {
-            let title = at.map_or("", |at| chapter_title(doc, at));
-            (title.to_owned(), a)
+            let title = at.map_or_else(String::new, |at| chapter_title(doc, at));
+            (title, a)
         })
         .collect()
 }

@@ -1,6 +1,7 @@
 //! Reader windows: one open EPUB each, paged or scrolling.
 
 pub mod notes;
+pub mod pdf;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,6 +30,7 @@ use iced::{
 use crate::fonts;
 use crate::selection::{Click, Drag, Selection};
 use notes::{Notes, NotesMessage};
+use pdf::{PdfMessage, PdfView};
 
 /// Height of the reader toolbar.
 const TOOLBAR: f32 = 52.0;
@@ -209,6 +211,8 @@ pub enum Message {
     SetContinuous(bool),
     SetFitWidth(bool),
     SetTwoPages(bool),
+    /// Something only PDFs do.
+    Pdf(PdfMessage),
     /// Scrolls the scrolling view by this many pixels (negative is up).
     ScrollBy(f32),
     // Window chrome, handled by the application with this window's id.
@@ -264,6 +268,8 @@ pub struct Reader {
     pub document: Document,
     /// Current position.
     pub location: Locator,
+    /// The view of a PDF; `None` for books.
+    pdf: Option<PdfView>,
     /// Per-chapter layouts for the current key; `None` until laid out.
     layouts: Vec<Option<Arc<ChapterLayout>>>,
     key: Option<LayoutKey>,
@@ -299,8 +305,11 @@ impl Reader {
             .and_then(|l| l.parse().ok())
             .unwrap_or_default();
         let reached_end = book.is_finished() || book.progress.is_some_and(|p| p >= 1.0);
+        let pdf =
+            (book.kind == folio_core::Kind::Pdf).then(|| PdfView::new(book.location.as_deref()));
         Self {
             book,
+            pdf,
             reached_end,
             document: Document::Loading,
             location,
@@ -329,8 +338,12 @@ impl Reader {
     }
 
     /// Parses the book in the background.
-    pub fn load(&self) -> Task<Message> {
+    pub fn load(&mut self) -> Task<Message> {
         let path = self.book.path.clone();
+        if let Some(pdf) = &mut self.pdf {
+            pdf.resize(self.size);
+            return pdf.open(path);
+        }
         Task::perform(
             crate::app::blocking(move || {
                 folio_layout::Book::open(&path)
@@ -351,6 +364,9 @@ impl Reader {
 
     /// Reading progress at the current position: 100% once the last page shows.
     pub fn progress(&self, settings: &ReaderSettings) -> f32 {
+        if let Some(pdf) = &self.pdf {
+            return pdf.progress();
+        }
         let Some(doc) = self.document() else {
             return 0.0;
         };
@@ -365,6 +381,14 @@ impl Reader {
             return 1.0;
         }
         doc.progress(self.location)
+    }
+
+    /// The position to store in the library.
+    pub fn stored_location(&self) -> Option<String> {
+        match &self.pdf {
+            Some(pdf) => pdf.location(),
+            None => Some(self.location.to_string()),
+        }
     }
 
     /// Whether the end of the last section is on screen in scrolling view.
@@ -502,6 +526,10 @@ impl Reader {
 
     /// Lays the book out again if the window or typography changed.
     pub fn relayout(&mut self, settings: &ReaderSettings) -> Task<Message> {
+        if self.pdf.is_some() {
+            self.refresh_pdf(settings);
+            return Task::none();
+        }
         let Some(doc) = self.document().cloned() else {
             return Task::none();
         };
@@ -657,6 +685,10 @@ impl Reader {
 
     /// Moves to `locator`, snapping to the start of its page when laid out.
     fn go_to(&mut self, locator: Locator, settings: &ReaderSettings) -> Task<Message> {
+        if let Some(pdf) = &mut self.pdf {
+            pdf.go_to(locator);
+            return Task::none();
+        }
         self.location = locator;
         if settings.mode == ReadingMode::Scroll {
             self.scroll_pending = true;
@@ -686,6 +718,11 @@ impl Reader {
     /// outside the pages find the nearest text.
     fn position_under(&self, drag: &Drag, settings: &ReaderSettings) -> Option<Locator> {
         let (pointer, press) = (drag.pointer, &drag.press);
+        if let Some(pdf) = &self.pdf {
+            let bottom = (self.size.height - FOOTER).max(TOOLBAR);
+            let y = pointer.y.clamp(TOOLBAR, bottom) - TOOLBAR;
+            return pdf.locator_at(Point::new(pointer.x, y));
+        }
         if settings.mode == ReadingMode::Scroll {
             let bottom = (self.size.height - FOOTER).max(TOOLBAR);
             let y = pointer.y.clamp(TOOLBAR, bottom) + self.scroll_offset;
@@ -741,14 +778,14 @@ impl Reader {
         } else {
             (drag.pointer.y - bottom).max(0.0)
         };
-        (settings.mode == ReadingMode::Scroll && past != 0.0)
-            .then(|| past.signum() * (past.abs() * 0.5).clamp(3.0, 40.0))
+        let scrolls = self.pdf.is_some() || settings.mode == ReadingMode::Scroll;
+        (scrolls && past != 0.0).then(|| past.signum() * (past.abs() * 0.5).clamp(3.0, 40.0))
     }
 
     /// Where a press is in the window: inside the scroll view its position moves
     /// with the content.
     fn window_position(&mut self, press: &Press, settings: &ReaderSettings) -> Point {
-        if settings.mode == ReadingMode::Scroll {
+        if settings.mode == ReadingMode::Scroll && self.pdf.is_none() {
             self.scroll_offset = press.viewport.y - TOOLBAR;
             Point::new(press.position.x, press.position.y - self.scroll_offset)
         } else {
@@ -836,10 +873,28 @@ impl Reader {
     }
 
     /// Handles a reader message. `settings` are shared by all readers.
-    #[allow(clippy::too_many_lines)] // one arm per message
     pub fn update(&mut self, message: Message, settings: &mut ReaderSettings) -> Outcome {
         let before = self.location;
         let mut outcome = Outcome::default();
+        if self.pdf.is_some() {
+            if let Some(message) = self.update_pdf(message, settings, &mut outcome) {
+                self.update_book(message, settings, &mut outcome);
+            }
+            self.refresh_pdf(settings);
+        } else {
+            self.update_book(message, settings, &mut outcome);
+        }
+        self.conclude(before, settings, &mut outcome);
+        outcome
+    }
+
+    #[allow(clippy::too_many_lines)] // one arm per message
+    fn update_book(
+        &mut self,
+        message: Message,
+        settings: &mut ReaderSettings,
+        outcome: &mut Outcome,
+    ) {
         match message {
             Message::Loaded(Ok(doc)) => {
                 let count = doc.chapters.len();
@@ -945,7 +1000,7 @@ impl Reader {
                     self.selection = Some(Selection::new(Locator::chapter(chapter), end));
                 }
             }
-            Message::Notes(message) => self.update_notes(message, settings, &mut outcome),
+            Message::Notes(message) => self.update_notes(message, settings, outcome),
             Message::SearchFound(ticket, found) => self.search_found(ticket, found),
             Message::ClearSelection => self.selection = None,
             Message::CloseImage => self.image = None,
@@ -1043,6 +1098,7 @@ impl Reader {
             | Message::ToggleFullscreen
             | Message::ShowLibrary
             | Message::ExportNotes(_) => outcome.window = Some(message),
+            Message::Pdf(_) => {}
         }
         if outcome.settings_changed {
             let relayout = self.relayout(settings);
@@ -1051,6 +1107,10 @@ impl Reader {
                 None => relayout,
             });
         }
+    }
+
+    /// Works out what follows from a change of the position.
+    fn conclude(&mut self, before: Locator, settings: &ReaderSettings, outcome: &mut Outcome) {
         outcome.moved = self.location != before;
         if outcome.moved {
             self.notes.bar = None;
@@ -1064,7 +1124,6 @@ impl Reader {
         } else if outcome.moved && progress < 0.95 {
             self.reached_end = false;
         }
-        outcome
     }
 
     /// Re-lays out after another reader changed the shared settings.
@@ -1094,7 +1153,7 @@ impl Reader {
                 _ => None,
             };
         }
-        let paged = settings.mode == ReadingMode::Paged;
+        let paged = settings.mode == ReadingMode::Paged && self.pdf.is_none();
         // A screenful, less a couple of lines so the reader keeps their place.
         let line = settings.font_size * settings.line_spacing;
         let screen = (self.size.height - TOOLBAR - FOOTER - 2.0 * line).max(line);
@@ -1140,6 +1199,12 @@ impl Reader {
             keyboard::Key::Character("f") if modifiers.command() && modifiers.control() => {
                 Some(Message::ToggleFullscreen)
             }
+            keyboard::Key::Character("0") if modifiers.command() && self.pdf.is_some() => {
+                Some(Message::Pdf(PdfMessage::SetZoom(pdf::Zoom::Scale(1.0))))
+            }
+            keyboard::Key::Character("9") if modifiers.command() && self.pdf.is_some() => {
+                Some(Message::Pdf(PdfMessage::SetZoom(pdf::Zoom::Page)))
+            }
             keyboard::Key::Character("+" | "=") if modifiers.command() => Some(Message::Bigger),
             keyboard::Key::Character("-") if modifiers.command() => Some(Message::Smaller),
             keyboard::Key::Character("t" | "†") if modifiers.command() && modifiers.alt() => {
@@ -1176,7 +1241,12 @@ impl Reader {
         dark_mode: bool,
     ) -> Element<'a, Message> {
         let colors = palette(settings.theme, dark_mode);
+        let pdf = self.pdf.as_ref().and_then(|pdf| self.pdf_body(pdf));
         let body: Element<'a, Message> = match &self.document {
+            Document::Failed(error) if self.pdf.is_some() => {
+                centered_note(format!("This PDF can't be opened.\n{error}"), colors)
+            }
+            _ if pdf.is_some() => pdf.unwrap_or_else(|| space().into()),
             Document::Loading => centered_note("Opening…", colors),
             Document::Failed(error) => {
                 centered_note(format!("This book can't be opened.\n{error}"), colors)
@@ -1208,7 +1278,10 @@ impl Reader {
             .map(|(panel, doc)| match panel {
                 Panel::Contents => self.side_panel(doc),
                 Panel::Search => self.search_panel(doc, colors),
-                Panel::Appearance => appearance_panel(settings, dark_mode),
+                Panel::Appearance => match &self.pdf {
+                    Some(pdf) => Self::pdf_panel(pdf, settings),
+                    None => appearance_panel(settings, dark_mode),
+                },
             });
         let (align, offset) = match self.panel {
             Some(Panel::Appearance | Panel::Search) => (
@@ -1315,7 +1388,9 @@ impl Reader {
             return space().height(FOOTER).into();
         };
         let value = self.slider.unwrap_or_else(|| self.progress(settings));
-        let label = if let Some(preview) = self.slider {
+        let label = if let Some(pdf) = &self.pdf {
+            self.pdf_label(pdf)
+        } else if let Some(preview) = self.slider {
             let at = doc.at_progress(preview);
             doc.contents_at(at)
                 .map_or_else(|| percent(preview), |i| doc.contents[i].title.clone())
@@ -1525,7 +1600,12 @@ impl Reader {
                 left: 8.0 + indent,
                 right: 8.0,
             })
-            .on_press(Message::GoTo(entry.locator))
+            .on_press(match &self.pdf {
+                Some(pdf) => {
+                    Message::Pdf(PdfMessage::Jump(entry.locator.chapter, pdf.entry_top(i)))
+                }
+                None => Message::GoTo(entry.locator),
+            })
             .style(borderless_button_style)
             .into()
         });

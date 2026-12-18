@@ -106,6 +106,10 @@ pub enum Message {
     WindowFocusChanged(window::Id, bool),
     WindowResized(window::Id, iced::Size),
     WindowClosed(window::Id),
+    /// Screen pixels per logical pixel of a window.
+    PixelRatio(window::Id, f32),
+    /// Titles, authors and covers read for PDFs already in the library.
+    Described(Vec<Book>),
     Key(keyboard::Event),
     /// Escape was pressed in a text field, which keeps the key to itself.
     EscapeInField,
@@ -256,6 +260,7 @@ impl Folio {
         };
         app.reload();
 
+        let describe = app.describe_pdfs();
         let (main, open) = window::open(window_settings());
         app.main_window = Some(main);
         app.focused = Some(main);
@@ -264,7 +269,29 @@ impl Folio {
             Task::batch([
                 open.discard(),
                 system::theme().map(Message::AppearanceChanged),
+                describe,
             ]),
+        )
+    }
+
+    /// Reads titles and covers of PDFs that were added before Folio could.
+    fn describe_pdfs(&self) -> Task<Message> {
+        let waiting = match &self.library {
+            Ok(library) => library.undescribed_pdfs().unwrap_or_default(),
+            Err(_) => Vec::new(),
+        };
+        if waiting.is_empty() {
+            return Task::none();
+        }
+        let paths = self.paths.clone();
+        Task::perform(
+            blocking(move || {
+                waiting
+                    .into_iter()
+                    .filter_map(|book| import::describe(book, &paths))
+                    .collect()
+            }),
+            Message::Described,
         )
     }
 
@@ -490,6 +517,13 @@ impl Folio {
             }
             Message::WindowResized(id, size) => {
                 return self.reader_update(id, reader::Message::Resized(size));
+            }
+            Message::PixelRatio(id, ratio) => {
+                let message = reader::Message::Pdf(reader::pdf::PdfMessage::PixelRatio(ratio));
+                return self.reader_update(id, message);
+            }
+            Message::Described(books) => {
+                self.mutate(|l| books.iter().try_for_each(|book| l.set_description(book)));
             }
             Message::WindowClosed(id) => {
                 if Some(id) == self.main_window {
@@ -823,6 +857,7 @@ impl Folio {
                 window::Event::Unfocused => Some(Message::WindowFocusChanged(id, false)),
                 window::Event::Resized(size) => Some(Message::WindowResized(id, size)),
                 window::Event::Closed => Some(Message::WindowClosed(id)),
+                window::Event::Rescaled(ratio) => Some(Message::PixelRatio(id, ratio)),
                 window::Event::FileHovered(_) => Some(Message::FileHovered),
                 window::Event::FilesHoveredLeft => Some(Message::FileHoverLeft),
                 window::Event::FileDropped(path) => Some(Message::FileDropped(path)),
@@ -869,14 +904,8 @@ impl Folio {
         let Ok(Some(book)) = library.book(id) else {
             return Task::none();
         };
-        if book.kind != Kind::Epub {
-            let kind = if book.kind == Kind::Pdf {
-                "PDFs"
-            } else {
-                "Audiobooks"
-            };
-            let release = if book.kind == Kind::Pdf { "0.8" } else { "0.9" };
-            return self.show_toast(format!("{kind} open in Folio {release}."));
+        if book.kind == Kind::Audiobook {
+            return self.show_toast("Audiobooks open in Folio 0.9.".into());
         }
         if let Err(e) = library.mark_opened(id) {
             tracing::warn!(error = %e, "could not record opening");
@@ -885,13 +914,15 @@ impl Folio {
             tracing::error!(error = %e, "could not read annotations");
             Vec::new()
         });
-        let reader = Reader::new(book).with_annotations(annotations);
+        let mut reader = Reader::new(book).with_annotations(annotations);
         let load = reader.load();
         let (window, open) = window::open(reader::window_settings());
         self.readers.insert(window, reader);
         self.reload();
         Task::batch([
-            open.discard(),
+            // PDF pages are drawn for the screen's own pixels.
+            open.then(window::scale_factor)
+                .map(move |ratio| Message::PixelRatio(window, ratio)),
             load.map(move |m| Message::Reader(window, m)),
         ])
     }
@@ -922,7 +953,12 @@ impl Folio {
             async move {
                 let file = dialog.await?.path().to_path_buf();
                 let write = move || {
-                    let doc = folio_layout::Book::open(&book.path).map_err(|e| e.to_string())?;
+                    let doc = if book.kind == Kind::Pdf {
+                        // Only page numbers are needed, also of a locked document.
+                        folio_layout::Book::paged(book.title.clone(), 0, Vec::new())
+                    } else {
+                        folio_layout::Book::open(&book.path).map_err(|e| e.to_string())?
+                    };
                     let entries = reader::notes::in_reading_order(&doc, &annotations);
                     std::fs::write(&file, export::export(&book, &entries, format))
                         .map_err(|e| e.to_string())?;
@@ -949,9 +985,10 @@ impl Folio {
             return;
         }
         if let Ok(library) = &self.library
+            && let Some(location) = reader.stored_location()
             && let Err(e) = library.set_position(
                 reader.book.id,
-                &reader.location.to_string(),
+                &location,
                 reader.progress(&self.settings.reader),
             )
         {
@@ -970,6 +1007,9 @@ impl Folio {
                 | reader::Message::Laid(..)
                 | reader::Message::RestoreScroll
                 | reader::Message::SearchFound(..)
+                | reader::Message::Pdf(
+                    reader::pdf::PdfMessage::Worker(..) | reader::pdf::PdfMessage::PixelRatio(_)
+                )
         ) && self.focused == Some(id)
         {
             self.clock.activity(Instant::now());
