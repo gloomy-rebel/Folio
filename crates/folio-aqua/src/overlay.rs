@@ -128,6 +128,27 @@ pub fn popover<'a, Message: Clone + 'a>(
     layered(base, overlay)
 }
 
+/// Shows a small `panel`, if any, above `base` with its corner at `at`. Everything
+/// around it stays usable.
+pub fn floating<'a, Message: Clone + 'a>(
+    base: impl Into<Element<'a, Message>>,
+    panel: Option<Element<'a, Message>>,
+    at: iced::Point,
+) -> Element<'a, Message> {
+    let overlay = panel.map(|panel| {
+        container(opaque(container(panel).padding(5).style(panel_style)))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(Padding {
+                top: at.y,
+                left: at.x,
+                ..Padding::ZERO
+            })
+            .into()
+    });
+    layered(base, overlay)
+}
+
 /// A menu entry with an optional check mark. `on_press` of `None` disables it.
 pub fn menu_item<'a, Message: Clone + 'a>(
     label: &'a str,
