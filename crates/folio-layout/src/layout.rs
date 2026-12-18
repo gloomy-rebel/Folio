@@ -139,17 +139,22 @@ impl ChapterLayout {
             .map_or(0.0, |(_, l)| l.top)
     }
 
-    /// The position of the first line at or below flow position `y`.
+    /// The position of the first line at or below flow position `y`, or of the last
+    /// line when `y` is past the end.
     pub fn locator_at(&self, y: f32) -> Locator {
-        self.items
+        let mut lines = self
+            .items
             .iter()
-            .flat_map(|i| i.lines.iter().map(move |l| (i.block, l)))
-            .find(|(_, l)| l.bottom > y + 1.0)
-            .map_or(Locator::chapter(self.chapter), |(block, l)| Locator {
+            .flat_map(|i| i.lines.iter().map(move |l| (i.block, l)));
+        let last = lines.clone().next_back();
+        lines.find(|(_, l)| l.bottom > y + 1.0).or(last).map_or(
+            Locator::chapter(self.chapter),
+            |(block, l)| Locator {
                 chapter: self.chapter,
                 block,
                 offset: l.offset,
-            })
+            },
+        )
     }
 }
 
@@ -756,6 +761,15 @@ mod block_tests {
         assert!(at.x + marker.min_width() < item.bounds.x);
         assert!(item.lines.len() > 2, "the item wraps");
         assert_eq!(at.y, item.bounds.y);
+    }
+
+    #[test]
+    fn below_the_last_line_is_the_last_line() {
+        let html = "<html><body><p>First.</p><p>Last.</p></body></html>";
+        let (_, laid) = laid(html, "", Size::new(400.0, f32::INFINITY));
+        let last = laid.locator_at(laid.items[1].bounds.y);
+        assert_eq!(last.block, 1);
+        assert_eq!(laid.locator_at(laid.height + 20.0), last);
     }
 
     #[test]
