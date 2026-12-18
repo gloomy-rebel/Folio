@@ -27,10 +27,10 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libasound2-dev
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked
+      - run: cargo clippy --workspace --all-targets --locked --features folio-app/opus
       - name: Fetch PDFium
         run: cargo xtask pdfium
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked --features folio-app/opus
         env:
           FOLIO_REQUIRE_PDFIUM: 1
       - name: Bundle Folio.app
