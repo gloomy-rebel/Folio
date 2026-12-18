@@ -8,6 +8,7 @@
 pub mod audio;
 pub mod cover;
 pub mod epub;
+pub mod mp4;
 pub mod pdf;
 pub mod xml;
 

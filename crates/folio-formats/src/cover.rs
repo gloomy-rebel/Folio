@@ -27,6 +27,19 @@ pub fn thumbnail(bytes: &[u8]) -> Result<Vec<u8>, Error> {
     Ok(out.into_inner())
 }
 
+/// Decodes a cover image to RGBA pixels, at most `side` pixels wide and high.
+/// Returns width, height and pixels.
+pub fn pixels(bytes: &[u8], side: u32) -> Result<(u32, u32, Vec<u8>), Error> {
+    let image = image::load_from_memory(bytes)?;
+    let image = if image.width() > side || image.height() > side {
+        image.resize(side, side, FilterType::Triangle)
+    } else {
+        image
+    };
+    let image = image.into_rgba8();
+    Ok((image.width(), image.height(), image.into_raw()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -56,5 +69,12 @@ mod tests {
     #[test]
     fn garbage_is_rejected() {
         assert!(thumbnail(b"not an image").is_err());
+    }
+
+    #[test]
+    fn pixels_fit_and_keep_their_proportions() {
+        let (width, height, pixels) = pixels(&png(1000, 500), 200).unwrap();
+        assert_eq!((width, height, pixels.len()), (200, 100, 80_000));
+        assert_eq!(super::pixels(&png(10, 20), 200).unwrap().0, 10);
     }
 }
