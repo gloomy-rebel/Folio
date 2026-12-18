@@ -4,6 +4,18 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-17
+
+### Added
+
+- **app:** Continuous Scrolling: in scrolling view the whole book scrolls as one, from cover to last page, without stopping at sections. An option in the Aa panel, on by default; turn it off to read one section at a time
+- **app:** scrolling keys: Space, Shift-Space, Page Down and Page Up scroll by a screen, ↓ and ↑ scroll a little, → and ← jump between sections
+- **core:** the `continuous` reader setting
+
+### Changed
+
+- **docs:** the roadmap's later milestones move up one minor version: Annotations & Home is now 0.5.0, and the release candidate 0.10.0
+
 ## [0.3.2] - 2026-12-17
 
 ### Fixed

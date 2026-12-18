@@ -5,7 +5,7 @@
 
 | | |
 |---|---|
-| **Status** | Approved 2026-12-17 — 0.3.2 reader fixes released; next: 0.4.0 Annotations & Home |
+| **Status** | Approved 2026-12-17 — 0.4.0 continuous scrolling released; next: 0.5.0 Annotations & Home |
 | **License** | MIT |
 | **Versioning** | Semantic Versioning 2.0.0 |
 | **Commits** | Conventional Commits 1.0.0 |
@@ -42,7 +42,7 @@
 
 | Area | macOS Books feature | Folio | Milestone |
 |---|---|---|---|
-| **Home** | Continue Reading, Reading Goals, Recently Added | ✅ | 0.4 |
+| **Home** | Continue Reading, Reading Goals, Recently Added | ✅ | 0.5 |
 | **Library** | All, Want to Read, Finished, Books, Audiobooks, PDFs, Samples | ✅ (Samples → "Unread") | 0.2 |
 | | Grid / list views, sort by recent, title, author, manual | ✅ | 0.2 |
 | | Custom collections, drag & drop into collections | ✅ | 0.2 |
@@ -52,19 +52,19 @@
 | | Themes: Original, Quiet, Paper, Bold, Calm, Focus | ✅ (own palette) | 0.3 |
 | | Font, size, line spacing, margins, justification | ✅ | 0.3 |
 | | Table of contents, page slider, reading progress | ✅ | 0.3 |
-| | Highlights (5 colours + underline), notes, bookmarks | ✅ | 0.4 |
-| | Search in book | ✅ | 0.4 |
-| | Notes panel, export notes | ✅ (Markdown / JSON) | 0.4 |
-| | Look Up / Dictionary | ✅ Optional offline StarDict/Wiktionary dump | 0.7 |
-| | Read Aloud (speech) | ✅ via OS TTS | 0.7 |
-| **PDF** | View, zoom, thumbnails, outline, search, highlights | ✅ | 0.5 |
-| **Audiobooks** | Player, chapters, speed, sleep timer, mini-player | ✅ (M4B/MP3/FLAC/Ogg) | 0.6 |
+| | Highlights (5 colours + underline), notes, bookmarks | ✅ | 0.5 |
+| | Search in book | ✅ | 0.5 |
+| | Notes panel, export notes | ✅ (Markdown / JSON) | 0.5 |
+| | Look Up / Dictionary | ✅ Optional offline StarDict/Wiktionary dump | 0.8 |
+| | Read Aloud (speech) | ✅ via OS TTS | 0.8 |
+| **PDF** | View, zoom, thumbnails, outline, search, highlights | ✅ | 0.6 |
+| **Audiobooks** | Player, chapters, speed, sleep timer, mini-player | ✅ (M4B/MP3/FLAC/Ogg) | 0.7 |
 | **Other formats** | — | ➕ CBZ comics, plain-text, FB2 (stretch) | 1.x |
-| **System** | Menu bar, keyboard shortcuts, full screen, multiple reader windows | ✅ | 0.3–0.8 |
-| | Reading goals & streaks | ✅ | 0.4 |
+| **System** | Menu bar, keyboard shortcuts, full screen, multiple reader windows | ✅ | 0.3–0.9 |
+| | Reading goals & streaks | ✅ | 0.5 |
 | | Sync between devices | ➕ Optional folder-based sync (Syncthing/Dropbox-friendly) | 1.x |
-| | Localization | ✅ Fluent, English first | 0.8 |
-| | Accessibility (screen readers) | ✅ via AccessKit | 0.8 |
+| | Localization | ✅ Fluent, English first | 0.9 |
+| | Accessibility (screen readers) | ✅ via AccessKit | 0.9 |
 
 ---
 
@@ -214,7 +214,7 @@ they are added. `cargo-deny` enforces the license allowlist
 | `cargo-nextest` | Test runner in CI | MIT OR Apache-2.0 |
 | `cargo-deny` | License, advisory and duplicate checks | MIT OR Apache-2.0 |
 | `resvg` | `xtask`: draws the app icon from `assets/logo.svg` at every size (already used by iced for SVG) | MIT OR Apache-2.0 |
-| `cargo-packager` | `.dmg`, `.msi`/NSIS, AppImage/`.deb` bundles (decision due in 0.9.0; the `.app` is built by `xtask`) | MIT OR Apache-2.0 |
+| `cargo-packager` | `.dmg`, `.msi`/NSIS, AppImage/`.deb` bundles (decision due in 0.10.0; the `.app` is built by `xtask`) | MIT OR Apache-2.0 |
 | `git-cliff` | CHANGELOG generation from Conventional Commits | MIT OR Apache-2.0 |
 | `committed` | Conventional Commit message lint in CI | MIT OR Apache-2.0 |
 | GitHub Actions | CI matrix: macos-latest, windows-latest, ubuntu-latest | — |
@@ -259,7 +259,7 @@ seconds) → goals & streaks · `books_fts` (FTS5 on title/author/annotations).
 macOS 12, executable named `Folio` (macOS titles the app menu after it), icon drawn from the
 logo, ad-hoc signature by default. Document types (`Info.plist` UTIs) wait until Folio can
 receive the system's "open file" events, so "Open With" never launches an app that ignores
-the file. `.dmg`, notarization and the tag-triggered release workflow stay in 0.9.0.
+the file. `.dmg`, notarization and the tag-triggered release workflow stay in 0.10.0.
 
 ---
 
@@ -298,12 +298,14 @@ the file. `.dmg`, notarization and the tag-triggered release workflow stay in 0.
 | **0.2.0** | Library | Import (drag & drop, dialog, watch folder), EPUB metadata & covers, SQLite library, grid/list, sorting, collections, search |
 | **0.3.0** | EPUB reader | Layout engine, pagination, scrolling mode, two-page spread, themes & typography sheet, TOC, progress slider, reader windows |
 | **0.3.1** | macOS app bundle | `cargo xtask bundle`: `Folio.app` with icon, `Info.plist`, universal binary and signing; built in CI |
-| **0.4.0** | Annotations & Home | Highlights, notes, bookmarks, in-book search, notes export, Home screen, reading goals & streaks |
-| **0.5.0** | PDF | PDFium integration, thumbnails, outline, search, highlights |
-| **0.6.0** | Audiobooks | Player, chapters, speed, sleep timer, mini-player, resume |
-| **0.7.0** | Extras | Read Aloud, dictionary look-up, CBZ, plain text |
-| **0.8.0** | Polish | Accessibility, localization, animations, performance pass, file associations |
-| **0.9.0** | Release candidate | Packaging for all OSes, docs, bug bash |
+| **0.3.2** | Reader fixes | Uncropped covers, hanging list markers, styled headings, code boxes, spreads across sections, panels keep the scroll position |
+| **0.4.0** | Continuous scrolling | Scrolling view runs through the whole book (option, on by default); scrolling keys |
+| **0.5.0** | Annotations & Home | Highlights, notes, bookmarks, in-book search, notes export, Home screen, reading goals & streaks |
+| **0.6.0** | PDF | PDFium integration, thumbnails, outline, search, highlights |
+| **0.7.0** | Audiobooks | Player, chapters, speed, sleep timer, mini-player, resume |
+| **0.8.0** | Extras | Read Aloud, dictionary look-up, CBZ, plain text |
+| **0.9.0** | Polish | Accessibility, localization, animations, performance pass, file associations |
+| **0.10.0** | Release candidate | Packaging for all OSes, docs, bug bash |
 | **1.0.0** | Stable | Public release |
 
 ---
