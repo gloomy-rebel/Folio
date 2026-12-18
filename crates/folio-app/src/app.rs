@@ -14,9 +14,11 @@ use folio_core::{
 };
 use iced::futures::channel::oneshot;
 use iced::theme::Mode;
+use iced::window::raw_window_handle::{HandleError, RawWindowHandle};
 use iced::{Subscription, Task, Theme, keyboard, system, window};
 
 use crate::clock::{self, Clock};
+use crate::player::{self, Listening, media::Media};
 use crate::reader::{self, Edit, Reader};
 use crate::section::Section;
 use crate::watch;
@@ -96,6 +98,11 @@ pub struct Folio {
     pub(crate) readers: BTreeMap<window::Id, Reader>,
     /// The window with keyboard focus.
     focused: Option<window::Id>,
+    /// The audiobook that is loaded; only one plays at a time.
+    pub(crate) listening: Option<Listening>,
+    /// The player window, while open.
+    player_window: Option<window::Id>,
+    media: Media,
 }
 
 /// Application messages.
@@ -140,6 +147,9 @@ pub enum Message {
     // Reading
     OpenBook(BookId),
     Reader(window::Id, reader::Message),
+    Player(player::Message),
+    /// The handle of a window for the system's media controls.
+    MediaWindow(Option<isize>),
     /// Time to record reading time.
     ReadingTick,
     ExportNotes(BookId, Format),
@@ -166,6 +176,7 @@ pub enum Message {
     // Settings
     OpenSettings,
     SetCopyToLibrary(bool),
+    SetSkip(u32),
     ChooseWatchFolder,
     WatchFolderChosen(Option<PathBuf>),
     ClearWatchFolder,
@@ -257,6 +268,9 @@ impl Folio {
             main_window: None,
             readers: BTreeMap::new(),
             focused: None,
+            listening: None,
+            player_window: None,
+            media: Media::default(),
         };
         app.reload();
 
@@ -297,6 +311,9 @@ impl Folio {
 
     /// Window title.
     pub fn title(&self, id: window::Id) -> String {
+        if let Some(listening) = self.player(id) {
+            return listening.book.title.clone();
+        }
         match self.readers.get(&id) {
             Some(reader) => reader.title(),
             None => format!("Folio — {}", self.section_title()),
@@ -322,6 +339,13 @@ impl Folio {
             return folio_aqua::theme::theme(if colors.dark { Mode::Dark } else { Mode::Light });
         }
         folio_aqua::theme::theme(self.appearance)
+    }
+
+    /// The audiobook, if a window is the player.
+    pub(crate) fn player(&self, id: window::Id) -> Option<&Listening> {
+        self.listening
+            .as_ref()
+            .filter(|_| self.player_window == Some(id))
     }
 
     /// Whether the system appearance is dark.
@@ -385,7 +409,10 @@ impl Folio {
 
     /// Stores time read in the reader window in front.
     fn record_reading(&mut self, seconds: u32) {
+        // Minutes spent reading and listening at once count once.
+        let listening = self.listening.as_ref().is_some_and(Listening::is_playing);
         if seconds > 0
+            && !listening
             && let Some(reader) = self.focused.and_then(|id| self.readers.get(&id))
             && let Ok(library) = &self.library
         {
@@ -432,6 +459,7 @@ impl Folio {
     fn insert_imported(&self, report: &ImportReport) -> ImportReport {
         let mut outcome = ImportReport {
             books: Vec::new(),
+            audio: std::collections::HashMap::new(),
             duplicates: report.duplicates.clone(),
             failures: report.failures.clone(),
         };
@@ -439,7 +467,11 @@ impl Folio {
             return outcome;
         };
         for book in &report.books {
-            match library.insert(book) {
+            let added = match report.audio.get(&book.id) {
+                Some(audio) => library.insert_audiobook(book, audio),
+                None => library.insert(book),
+            };
+            match added {
                 Ok(()) => outcome.books.push(book.clone()),
                 Err(e) => {
                     import::delete_owned_files(book, &self.paths);
@@ -511,6 +543,10 @@ impl Folio {
                 }
                 if Some(id) == self.main_window {
                     self.window_focused = focused;
+                } else if Some(id) == self.player_window {
+                    if let Some(listening) = &mut self.listening {
+                        listening.focused = focused;
+                    }
                 } else if let Some(reader) = self.readers.get_mut(&id) {
                     reader.focused = focused;
                 }
@@ -538,8 +574,19 @@ impl Folio {
                     self.save_position(&reader);
                     self.reload();
                 }
-                if self.main_window.is_none() && self.readers.is_empty() {
+                if self.player_window == Some(id) {
+                    self.player_window = None;
+                    self.save_listening();
+                    self.reload();
+                }
+                let last = self.main_window.or(self.player_window);
+                if last.or(self.readers.keys().next().copied()).is_none() {
+                    self.stop_listening();
                     return iced::exit();
+                }
+                // Windows ties its media controls to a window.
+                if cfg!(windows) && self.media.is_connected() {
+                    return self.connect_media();
                 }
             }
             Message::Key(event) => {
@@ -550,11 +597,18 @@ impl Folio {
                     if let Some(message) = reader.shortcut(&event, &self.settings.reader) {
                         return self.reader_update(id, message);
                     }
+                } else if self.focused.is_some() && self.focused == self.player_window {
+                    if let Some(message) = player::shortcut(&event) {
+                        return self.player_update(message);
+                    }
                 } else if let Some(message) = shortcut(event) {
                     return self.update(message);
                 }
             }
             Message::EscapeInField => {
+                if self.focused.is_some() && self.focused == self.player_window {
+                    return self.player_update(player::Message::Dismiss);
+                }
                 if let Some(id) = self.focused
                     && let Some(message) = self.readers.get(&id).and_then(Reader::escape_typing)
                 {
@@ -575,6 +629,11 @@ impl Folio {
             }
             Message::OpenBook(id) => return self.open_book(id),
             Message::Reader(id, message) => return self.reader_update(id, message),
+            Message::Player(message) => return self.player_update(message),
+            Message::MediaWindow(handle) => {
+                self.media.connect(handle);
+                self.show_playing();
+            }
             Message::FileHovered => self.file_hover = true,
             Message::FileHoverLeft => self.file_hover = false,
             Message::FileDropped(path) => {
@@ -725,6 +784,10 @@ impl Folio {
             }
             Message::ConfirmRemove => {
                 if let Some(id) = self.info_book_id() {
+                    let mut close = Task::none();
+                    if self.listening.as_ref().is_some_and(|l| l.book.id == id) {
+                        close = self.close_player();
+                    }
                     let paths = self.paths.clone();
                     self.mutate(|l| {
                         if let Some(book) = l.remove(id)? {
@@ -733,6 +796,7 @@ impl Folio {
                         Ok(())
                     });
                     self.sheet = None;
+                    return close;
                 }
             }
 
@@ -825,6 +889,10 @@ impl Folio {
                 self.settings.copy_to_library = value;
                 self.save_settings();
             }
+            Message::SetSkip(seconds) => {
+                self.settings.audio.skip = seconds;
+                self.save_settings();
+            }
             Message::ChooseWatchFolder => {
                 return Task::perform(
                     rfd::AsyncFileDialog::new()
@@ -882,6 +950,16 @@ impl Folio {
         {
             subscriptions.push(iced::time::every(clock::TICK).map(|_| Message::ReadingTick));
         }
+        if let Some(listening) = &self.listening {
+            subscriptions.push(
+                player::media::commands().map(|c| Message::Player(player::Message::Command(c))),
+            );
+            if listening.is_playing() {
+                subscriptions.push(
+                    iced::time::every(player::TICK).map(|_| Message::Player(player::Message::Tick)),
+                );
+            }
+        }
         if let Some(folder) = &self.settings.watch_folder {
             subscriptions.push(watch::files(folder.clone()).map(Message::WatchedFiles));
         }
@@ -905,7 +983,7 @@ impl Folio {
             return Task::none();
         };
         if book.kind == Kind::Audiobook {
-            return self.show_toast("Audiobooks open in Folio 0.9.".into());
+            return self.open_audiobook(book);
         }
         if let Err(e) = library.mark_opened(id) {
             tracing::warn!(error = %e, "could not record opening");
@@ -927,6 +1005,213 @@ impl Folio {
         ])
     }
 
+    /// Loads an audiobook in the player and plays it. The one before is put away.
+    fn open_audiobook(&mut self, book: Book) -> Task<Message> {
+        if self
+            .listening
+            .as_ref()
+            .is_some_and(|l| l.book.id == book.id)
+        {
+            return self.show_player();
+        }
+        self.stop_listening();
+        let Ok(library) = &self.library else {
+            return Task::none();
+        };
+        let id = book.id;
+        if let Err(e) = library.mark_opened(id) {
+            tracing::warn!(error = %e, "could not record opening");
+        }
+        let known = library.audio(id).unwrap_or_else(|e| {
+            tracing::error!(error = %e, "could not read chapters");
+            None
+        });
+        let bookmarks = library.annotations(id).unwrap_or_default();
+        let speed = library.speed(id).unwrap_or(1.0);
+        self.listening = Some(Listening::new(book.clone(), bookmarks, speed));
+        self.reload();
+        let load = blocking(move || player::load(&book, known).map(Arc::new));
+        Task::batch([
+            self.show_player(),
+            Task::perform(load, move |loaded| {
+                Message::Player(player::Message::Loaded(id, loaded))
+            }),
+        ])
+    }
+
+    /// Focuses the player window, opening it if it is closed.
+    fn show_player(&mut self) -> Task<Message> {
+        if let Some(window) = self.player_window {
+            return window::gain_focus(window);
+        }
+        let (window, open) = window::open(player::window_settings());
+        self.player_window = Some(window);
+        open.discard()
+    }
+
+    /// Stores how far the audiobook was heard.
+    fn save_listening(&mut self) {
+        let Some(listening) = &mut self.listening else {
+            return;
+        };
+        let seconds = listening.take_heard();
+        let id = listening.book.id;
+        if let Ok(library) = &self.library
+            && let Some((location, progress)) = listening.place()
+            && let Err(e) = library.set_position(id, &location, progress)
+        {
+            tracing::warn!(error = %e, "could not save listening position");
+        }
+        self.record_listening(id, seconds);
+    }
+
+    fn record_listening(&self, id: BookId, seconds: u32) {
+        if seconds > 0
+            && let Ok(library) = &self.library
+            && let Err(e) = library.add_reading(id, time::OffsetDateTime::now_utc(), seconds)
+        {
+            tracing::warn!(error = %e, "could not record listening time");
+        }
+    }
+
+    /// Puts the audiobook away.
+    fn stop_listening(&mut self) {
+        self.save_listening();
+        self.listening = None;
+        self.media.disconnect();
+    }
+
+    /// Puts the audiobook away and closes its window.
+    fn close_player(&mut self) -> Task<Message> {
+        self.stop_listening();
+        self.reload();
+        self.player_window
+            .take()
+            .map_or_else(Task::none, window::close)
+    }
+
+    /// Connects to the system's media controls.
+    fn connect_media(&self) -> Task<Message> {
+        if !cfg!(windows) {
+            return Task::done(Message::MediaWindow(None));
+        }
+        let window = self.main_window.or(self.player_window);
+        window
+            .or(self.readers.keys().next().copied())
+            .map_or_else(Task::none, |window| {
+                window::run(window, |window| match window.window_handle()?.as_raw() {
+                    RawWindowHandle::Win32(handle) => Ok(Some(handle.hwnd.get())),
+                    _ => Ok(None),
+                })
+                .map(|handle: Result<_, HandleError>| Message::MediaWindow(handle.ok().flatten()))
+            })
+    }
+
+    fn show_playing(&mut self) {
+        if let Some(playing) = self.listening.as_ref().and_then(Listening::now_playing) {
+            self.media.show(playing);
+        }
+    }
+
+    fn player_update(&mut self, message: player::Message) -> Task<Message> {
+        let Some(listening) = &mut self.listening else {
+            return Task::none();
+        };
+        let id = listening.book.id;
+        let quiet = matches!(message, player::Message::Tick);
+        let mut connect = false;
+        if let player::Message::Loaded(book, result) = &message {
+            // Another book was opened meanwhile.
+            if *book != id {
+                return Task::none();
+            }
+            if let (Ok(library), Ok(loaded)) = (&self.library, result) {
+                connect = true;
+                if loaded.fresh
+                    && let Err(e) = library.set_audio(id, &loaded.audio)
+                {
+                    tracing::warn!(error = %e, "could not store chapters");
+                }
+            }
+        }
+        let outcome = listening.update(message, &mut self.settings.audio, Instant::now());
+        if let Ok(library) = &self.library {
+            for edit in outcome.edits {
+                let stored = match &edit {
+                    Edit::Save(bookmark) => library.save_annotation(id, bookmark),
+                    Edit::Delete(id) => library.delete_annotation(*id),
+                };
+                if let Err(e) = stored {
+                    tracing::error!(error = %e, "could not store a bookmark");
+                }
+            }
+            if let Some(speed) = outcome.speed
+                && let Err(e) = library.set_speed(id, speed)
+            {
+                tracing::warn!(error = %e, "could not store the speed");
+            }
+            if outcome.finished
+                && let Err(e) = library.set_finished(id, true)
+            {
+                tracing::error!(error = %e, "could not mark the book finished");
+            }
+        }
+        self.record_listening(id, outcome.listened);
+        if outcome.save {
+            self.save_listening();
+        }
+        if outcome.settled || outcome.finished {
+            self.reload();
+        } else if outcome.listened > 0 {
+            self.reload_stats();
+        }
+        if outcome.settings_changed {
+            self.save_settings();
+        }
+        // The system counts on by itself; now and then it is put right.
+        if !quiet || outcome.save || outcome.settled {
+            self.show_playing();
+        }
+        let mut tasks = vec![
+            outcome
+                .task
+                .map_or_else(Task::none, |task| task.map(Message::Player)),
+        ];
+        if connect {
+            tasks.push(self.connect_media());
+        }
+        if let Some(message) = outcome.app {
+            tasks.push(self.player_window_update(id, message));
+        }
+        Task::batch(tasks)
+    }
+
+    /// Messages of the player about windows and files.
+    fn player_window_update(&mut self, book: BookId, message: player::Message) -> Task<Message> {
+        match message {
+            player::Message::Show => return self.show_player(),
+            player::Message::Close => return self.close_player(),
+            player::Message::ShowLibrary => return self.show_library(),
+            player::Message::ExportNotes(format) => return self.export_notes(book, format),
+            _ => {}
+        }
+        let Some(id) = self.player_window else {
+            return Task::none();
+        };
+        match message {
+            player::Message::Drag => window::drag(id),
+            player::Message::ToggleMaximize | player::Message::TrafficLight(TrafficLight::Zoom) => {
+                window::toggle_maximize(id)
+            }
+            player::Message::CloseWindow | player::Message::TrafficLight(TrafficLight::Close) => {
+                window::close(id)
+            }
+            player::Message::TrafficLight(TrafficLight::Minimize) => window::minimize(id, true),
+            player::Message::ResizeWindow(direction) => window::drag_resize(id, direction),
+            _ => Task::none(),
+        }
+    }
+
     /// Asks for a file and writes a book's annotations to it, in reading order.
     fn export_notes(&self, id: BookId, format: Format) -> Task<Message> {
         let Ok(library) = &self.library else {
@@ -944,6 +1229,7 @@ impl Folio {
             .chars()
             .map(|c| if "/\\:*?\"<>|".contains(c) { '-' } else { c })
             .collect();
+        let audio = library.audio(id).unwrap_or_default().unwrap_or_default();
         let dialog = rfd::AsyncFileDialog::new()
             .set_title("Export Notes")
             .set_file_name(format!("{name} – Notes.{extension}"))
@@ -953,16 +1239,21 @@ impl Folio {
             async move {
                 let file = dialog.await?.path().to_path_buf();
                 let write = move || {
+                    let save = |entries: &[(String, &folio_core::Annotation)]| {
+                        std::fs::write(&file, export::export(&book, entries, format))
+                            .map(|()| entries.len())
+                            .map_err(|e| e.to_string())
+                    };
+                    if book.kind == Kind::Audiobook {
+                        return save(&player::in_order(&audio, &annotations));
+                    }
                     let doc = if book.kind == Kind::Pdf {
                         // Only page numbers are needed, also of a locked document.
                         folio_layout::Book::paged(book.title.clone(), 0, Vec::new())
                     } else {
                         folio_layout::Book::open(&book.path).map_err(|e| e.to_string())?
                     };
-                    let entries = reader::notes::in_reading_order(&doc, &annotations);
-                    std::fs::write(&file, export::export(&book, &entries, format))
-                        .map_err(|e| e.to_string())?;
-                    Ok(entries.len())
+                    save(&reader::notes::in_reading_order(&doc, &annotations))
                 };
                 Some(blocking(write).await)
             },

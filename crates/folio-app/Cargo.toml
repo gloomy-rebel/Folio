@@ -12,14 +12,20 @@ publish.workspace = true
 name = "folio"
 path = "src/main.rs"
 
+[features]
+# Plays Opus files. Building it needs CMake.
+opus = ["folio-audio/opus"]
+
 [dependencies]
 folio-aqua.workspace = true
+folio-audio.workspace = true
 folio-core.workspace = true
 folio-formats.workspace = true
 folio-layout.workspace = true
 image.workspace = true
 notify.workspace = true
 rfd.workspace = true
+souvlaki.workspace = true
 time.workspace = true
 iced.workspace = true
 anyhow.workspace = true

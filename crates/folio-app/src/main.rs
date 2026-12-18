@@ -5,6 +5,7 @@
 mod app;
 mod clock;
 mod fonts;
+mod player;
 mod reader;
 mod section;
 mod selection;

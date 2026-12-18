@@ -12,7 +12,7 @@ use folio_aqua::tokens::{metrics, text_size};
 use folio_aqua::window::{has_native_traffic_lights, resize_frame, traffic_lights};
 use folio_aqua::{Icon, icon::icon};
 use folio_core::export::Format;
-use folio_core::{Book, CollectionId, Goals, Kind, LibraryView, Sort};
+use folio_core::{AudioSettings, Book, CollectionId, Goals, Kind, LibraryView, Sort};
 use iced::widget::{Column, Row, column, container, mouse_area, row, scrollable, space, text};
 use iced::{Alignment, Background, Element, Length, Padding, Theme, font};
 
@@ -118,6 +118,9 @@ impl Folio {
 
     /// Renders a window: the library or a reader.
     pub fn view(&self, id: iced::window::Id) -> Element<'_, Message> {
+        if let Some(listening) = self.player(id) {
+            return listening.view(&self.settings.audio).map(Message::Player);
+        }
         match self.readers.get(&id) {
             Some(reader) => reader
                 .view(&self.settings.reader, self.is_dark())
@@ -130,6 +133,15 @@ impl Folio {
     fn library_view(&self) -> Element<'_, Message> {
         let mut screen: Element<'_, Message> =
             row![self.sidebar(), separator(true), self.content()].into();
+        screen = column![
+            container(screen).height(Length::Fill),
+            self.listening.as_ref().map(|listening| {
+                listening
+                    .mini(self.settings.audio.skip)
+                    .map(Message::Player)
+            }),
+        ]
+        .into();
 
         // Every layer is always present, shown or not, so the library keeps its
         // scroll position while menus, sheets and toasts come and go.
@@ -448,7 +460,7 @@ impl Folio {
                 Message::SetYearlyBooks
             ),
             secondary(
-                "Time counts while a book is in front and in use. A day counts towards \
+                "Time counts while a book is in front and in use, or an audiobook is playing. A day counts towards \
                  your streak from one minute of reading."
             ),
             check("Show goals on Home", goals.show, Message::SetShowGoals),
@@ -773,6 +785,19 @@ impl Folio {
                 secondary("Books saved to this folder are added to your library automatically."),
             ]
             .spacing(6),
+            row![
+                body("Skip in audiobooks").width(Length::Fill),
+                iced::widget::Row::with_children(AudioSettings::SKIPS.map(|seconds| {
+                    let label = if seconds == 15 { "15 s" } else { "30 s" };
+                    if self.settings.audio.skip == seconds {
+                        accent_button(label, Some(Message::SetSkip(seconds)))
+                    } else {
+                        push_button(label, Some(Message::SetSkip(seconds)))
+                    }
+                }))
+                .spacing(6),
+            ]
+            .align_y(Alignment::Center),
             column![
                 switch(
                     "Show reading goals on Home",
