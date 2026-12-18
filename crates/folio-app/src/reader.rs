@@ -185,6 +185,7 @@ pub enum Message {
     SetJustify(bool),
     SetScrolling(bool),
     SetContinuous(bool),
+    SetFitWidth(bool),
     SetTwoPages(bool),
     /// Scrolls the scrolling view by this many pixels (negative is up).
     ScrollBy(f32),
@@ -324,7 +325,17 @@ impl Reader {
         settings.two_pages
             && settings.mode == ReadingMode::Paged
             && self.size.width >= SPREAD_MIN_WIDTH
-            && column.min(MAX_COLUMN) >= settings.font_size * SPREAD_MIN_EMS
+            && column.min(Self::max_column(settings)) >= settings.font_size * SPREAD_MIN_EMS
+    }
+
+    /// The widest text column: a comfortable reading width, or the whole window
+    /// when Fit Window Width is on.
+    fn max_column(settings: &ReaderSettings) -> f32 {
+        if settings.fit_width {
+            f32::INFINITY
+        } else {
+            MAX_COLUMN
+        }
     }
 
     /// Horizontal page padding for the window width.
@@ -346,7 +357,10 @@ impl Reader {
                 .max(120.0)
                 .floor()
         };
-        Size::new(width.clamp(200.0, MAX_COLUMN).floor(), height)
+        Size::new(
+            width.clamp(200.0, Self::max_column(settings)).floor(),
+            height,
+        )
     }
 
     /// The layout of the current chapter, if ready.
@@ -732,6 +746,10 @@ impl Reader {
             }
             Message::SetTwoPages(two) => {
                 settings.two_pages = two;
+                outcome.settings_changed = true;
+            }
+            Message::SetFitWidth(fit) => {
+                settings.fit_width = fit;
                 outcome.settings_changed = true;
             }
             Message::SetContinuous(continuous) => {
@@ -1443,6 +1461,11 @@ fn appearance_panel(settings: &ReaderSettings, dark_mode: bool) -> Element<'_, M
         settings.two_pages,
         Message::SetTwoPages,
     ))
+    .push(switch(
+        "Fit Window Width",
+        settings.fit_width,
+        Message::SetFitWidth,
+    ))
     .spacing(12)
     .width(316)
     .into()
@@ -1723,6 +1746,67 @@ mod tests {
         while reader.next(&settings) {}
         // The last spread shows the last page on the left: 100%, not 80%.
         assert!((reader.progress(&settings) - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn fit_width_fills_the_window() {
+        let mut reader = Reader::new(sample_book());
+        let mut settings = ReaderSettings {
+            two_pages: false,
+            ..ReaderSettings::default()
+        };
+        reader.size = Size::new(1800.0, 900.0);
+        let pad = reader.padding();
+        // Off: a comfortable reading width, whatever the window.
+        assert!((reader.column(&settings).width - MAX_COLUMN).abs() < f32::EPSILON);
+
+        // On: the window less its margins, in paged and scrolling views.
+        settings.fit_width = true;
+        assert!((reader.column(&settings).width - (1800.0 - 2.0 * pad).floor()).abs() < 1.0);
+        settings.mode = ReadingMode::Scroll;
+        assert!((reader.column(&settings).width - (1800.0 - 2.0 * pad).floor()).abs() < 1.0);
+
+        // Two pages share the width.
+        settings.mode = ReadingMode::Paged;
+        settings.two_pages = true;
+        assert!(reader.spread(&settings));
+        let half = ((1800.0 - 2.0 * pad - GUTTER) / 2.0).floor();
+        assert!((reader.column(&settings).width - half).abs() < 1.0);
+        assert!(half > MAX_COLUMN, "wider than the usual cap");
+    }
+
+    #[test]
+    fn fit_width_keeps_spreads_at_larger_sizes() {
+        let mut reader = Reader::new(sample_book());
+        let mut settings = ReaderSettings {
+            font_size: 40.0,
+            ..ReaderSettings::default()
+        };
+        reader.size = Size::new(2400.0, 1200.0);
+        // Capped columns are too narrow for 40 px text…
+        assert!(!reader.spread(&settings));
+        // …but each half of a very wide window is not.
+        settings.fit_width = true;
+        assert!(reader.spread(&settings));
+    }
+
+    #[test]
+    fn toggling_fit_width_lays_the_book_out_again() {
+        let (mut reader, mut settings) = laid_out(&[2, 2]);
+        reader.size = Size::new(1800.0, 900.0);
+        reader.key = Some(LayoutKey {
+            column: reader.column(&settings),
+            typography: Reader::typography(&settings),
+        });
+        let outcome = reader.update(Message::SetFitWidth(true), &mut settings);
+        assert!(settings.fit_width);
+        assert!(outcome.settings_changed);
+        assert!(
+            outcome.task.is_some(),
+            "a relayout for the new column width"
+        );
+        assert_ne!(reader.key.map(|k| k.column), None);
+        assert!(reader.key.unwrap().column.width > MAX_COLUMN);
     }
 
     #[test]
