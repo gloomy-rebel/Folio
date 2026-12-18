@@ -3,21 +3,27 @@
 //! Everything here is blocking I/O meant to run off the UI thread; the
 //! resulting [`Book`]s are inserted into the [`Library`](crate::Library) afterwards.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use time::OffsetDateTime;
 
-use crate::model::{Book, BookId, Kind, title_from_file_name};
+use crate::audiobook;
+use crate::model::{Audio, Book, BookId, Kind, title_from_file_name};
 use crate::paths::AppPaths;
+
+/// Put before the hash of a file that is a part of an audiobook.
+pub const PART: &str = "part:";
 
 /// What happened to each file of an import batch.
 #[derive(Debug, Clone, Default)]
 pub struct ImportReport {
     /// Books ready to insert into the library.
     pub books: Vec<Book>,
+    /// Files and chapters of the audiobooks among them.
+    pub audio: HashMap<BookId, Audio>,
     /// Files whose contents are already in the library (or earlier in the batch).
     pub duplicates: Vec<PathBuf>,
     /// Files that could not be imported, with a reason.
@@ -101,7 +107,11 @@ pub fn import(
     }
 
     let mut seen = known_hashes.clone();
-    for path in collect_files(inputs) {
+    let (books, files) = audiobook::group(collect_files(inputs));
+    for parts in books {
+        import_parts(parts, &mut seen, paths, copy, &mut report);
+    }
+    for path in files {
         let hash = match hash_file(&path) {
             Ok(hash) => hash,
             Err(e) => {
@@ -109,12 +119,17 @@ pub fn import(
                 continue;
             }
         };
-        if !seen.insert(hash.clone()) {
+        if seen.contains(&format!("{PART}{hash}")) || !seen.insert(hash.clone()) {
             report.duplicates.push(path);
             continue;
         }
         match import_one(&path, hash, paths, copy) {
-            Ok(book) => report.books.push(book),
+            Ok(book) => {
+                if book.kind == Kind::Audiobook {
+                    report.audio.insert(book.id, audiobook::inspect(&book));
+                }
+                report.books.push(book);
+            }
             Err(e) => {
                 tracing::warn!(path = %path.display(), error = %e, "import failed");
                 report.failures.push((path, e));
@@ -122,6 +137,92 @@ pub fn import(
         }
     }
     report
+}
+
+/// Imports the files of one audiobook.
+fn import_parts(
+    parts: audiobook::Parts,
+    seen: &mut HashSet<String>,
+    paths: &AppPaths,
+    copy: bool,
+    report: &mut ImportReport,
+) {
+    let folder = parts.folder.clone();
+    let mut hashes = Vec::new();
+    for file in &parts.files {
+        match hash_file(&file.path) {
+            Ok(hash) => hashes.push(hash),
+            // A book with a hole in it is no use.
+            Err(e) => {
+                report.failures.push((file.path.clone(), e.to_string()));
+                return;
+            }
+        }
+    }
+    let hash = blake3::hash(hashes.join(" ").as_bytes())
+        .to_hex()
+        .to_string();
+    let parts_known = hashes.iter().all(|h| seen.contains(&format!("{PART}{h}")));
+    if parts_known || !seen.insert(hash.clone()) {
+        report.duplicates.push(folder);
+        return;
+    }
+    seen.extend(hashes.iter().map(|h| format!("{PART}{h}")));
+
+    let id = BookId::new();
+    let (stored, files) = if copy {
+        let dir = paths.library_dir().join(id.0.to_string());
+        match copy_parts(&parts, &dir) {
+            Ok(files) => (dir, files),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                report.failures.push((folder, e.to_string()));
+                return;
+            }
+        }
+    } else {
+        let full = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let files = parts.files.iter().map(|f| full(&f.path)).collect();
+        (full(&folder), files)
+    };
+    let cover = store_cover(id, parts.cover().as_deref(), &folder, paths);
+    report.audio.insert(id, parts.audio(files, hashes));
+    report.books.push(Book {
+        id,
+        hash,
+        kind: Kind::Audiobook,
+        title: parts.title(),
+        authors: parts.authors(),
+        language: None,
+        identifier: None,
+        publisher: None,
+        path: stored,
+        managed: copy,
+        cover,
+        added_at: OffsetDateTime::now_utc(),
+        last_opened_at: None,
+        finished_at: None,
+        want_to_read: false,
+        progress: None,
+        location: None,
+    });
+}
+
+fn copy_parts(parts: &audiobook::Parts, dir: &Path) -> io::Result<Vec<PathBuf>> {
+    std::fs::create_dir_all(dir)?;
+    let mut files = Vec::new();
+    for (i, file) in parts.files.iter().enumerate() {
+        let ext = file
+            .path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let dest = dir.join(format!("{:03}.{ext}", i + 1));
+        std::fs::copy(&file.path, &dest)?;
+        files.push(dest);
+    }
+    Ok(files)
 }
 
 fn import_one(path: &Path, hash: String, paths: &AppPaths, copy: bool) -> Result<Book, String> {
@@ -205,7 +306,12 @@ pub fn describe(mut book: Book, paths: &AppPaths) -> Option<Book> {
 pub fn delete_owned_files(book: &Book, paths: &AppPaths) {
     let library_dir = paths.library_dir();
     if book.managed && book.path.starts_with(&library_dir) {
-        let _ = std::fs::remove_file(&book.path);
+        // The parts of an audiobook are in a folder of their own, named after its id.
+        if book.path == library_dir.join(book.id.0.to_string()) {
+            let _ = std::fs::remove_dir_all(&book.path);
+        } else {
+            let _ = std::fs::remove_file(&book.path);
+        }
     }
     if let Some(cover) = &book.cover
         && cover.starts_with(paths.covers_dir())

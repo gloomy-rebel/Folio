@@ -164,6 +164,30 @@ impl Default for Goals {
     }
 }
 
+/// Audiobook preferences.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioSettings {
+    /// Loudness from 0 to 1.
+    pub volume: f32,
+    /// Seconds to skip forward and back.
+    pub skip: u32,
+}
+
+impl AudioSettings {
+    /// Offered lengths of a skip.
+    pub const SKIPS: [u32; 2] = [15, 30];
+}
+
+impl Default for AudioSettings {
+    fn default() -> Self {
+        Self {
+            volume: 1.0,
+            skip: 15,
+        }
+    }
+}
+
 /// Persisted user settings. Unknown or missing keys fall back to defaults.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -180,6 +204,8 @@ pub struct Settings {
     pub reader: ReaderSettings,
     /// Reading goals.
     pub goals: Goals,
+    /// Audiobook preferences.
+    pub audio: AudioSettings,
 }
 
 impl Default for Settings {
@@ -191,6 +217,7 @@ impl Default for Settings {
             view: LibraryView::default(),
             reader: ReaderSettings::default(),
             goals: Goals::default(),
+            audio: AudioSettings::default(),
         }
     }
 }
@@ -263,6 +290,10 @@ mod tests {
                 daily_minutes: 45,
                 yearly_books: 30,
             },
+            audio: AudioSettings {
+                volume: 0.5,
+                skip: 30,
+            },
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path).unwrap(), s);
@@ -277,6 +308,7 @@ mod tests {
         assert!(!partial.reader.fit_width);
         assert_eq!(partial.reader.pdf_layout, PdfLayout::Continuous);
         assert_eq!(partial.goals, Goals::default());
+        assert_eq!(partial.audio, AudioSettings::default());
         assert!(partial.copy_to_library);
     }
 }

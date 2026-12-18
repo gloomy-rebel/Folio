@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use time::OffsetDateTime;
@@ -10,7 +11,8 @@ use uuid::Uuid;
 
 use crate::annotations::{Annotation, AnnotationId, MarkColor, MarkKind};
 use crate::model::{
-    Book, BookId, Collection, CollectionId, Filter, Kind, Sort, sort_author, sort_title,
+    Audio, AudioChapter, AudioTrack, Book, BookId, Collection, CollectionId, Filter, Kind, Sort,
+    sort_author, sort_title,
 };
 
 /// Errors from library operations.
@@ -113,6 +115,28 @@ CREATE INDEX reading_sessions_start ON reading_sessions(started_at);
 -- Reaching the last page now finishes a book; catch up on those read before.
 UPDATE books SET finished_at = last_opened_at WHERE progress >= 1.0 AND finished_at IS NULL;
 ",
+    // 0.9.0: audiobooks.
+    r"
+CREATE TABLE audio_tracks (
+    book_id      TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    position     INTEGER NOT NULL,
+    path         TEXT NOT NULL,
+    hash         TEXT NOT NULL,
+    duration_ms  INTEGER NOT NULL,
+    PRIMARY KEY (book_id, position)
+);
+CREATE INDEX audio_tracks_hash ON audio_tracks(hash);
+
+CREATE TABLE audio_chapters (
+    book_id   TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    position  INTEGER NOT NULL,
+    title     TEXT NOT NULL,
+    start_ms  INTEGER NOT NULL,
+    PRIMARY KEY (book_id, position)
+);
+
+ALTER TABLE books ADD COLUMN speed REAL;
+",
 ];
 
 /// Separator for multiple authors in the `authors` column.
@@ -128,6 +152,14 @@ fn ts(t: OffsetDateTime) -> i64 {
 
 fn from_ts(secs: i64) -> OffsetDateTime {
     OffsetDateTime::from_unix_timestamp(secs).unwrap_or(OffsetDateTime::UNIX_EPOCH)
+}
+
+fn millis(time: Duration) -> i64 {
+    i64::try_from(time.as_millis()).unwrap_or(i64::MAX)
+}
+
+fn from_millis(ms: i64) -> Duration {
+    Duration::from_millis(u64::try_from(ms).unwrap_or(0))
 }
 
 fn uuid_col(row: &Row<'_>, idx: usize) -> rusqlite::Result<Uuid> {
@@ -316,9 +348,115 @@ impl Library {
         }
     }
 
-    /// Hashes of every book, for duplicate detection during import.
+    /// Adds an audiobook with its files and chapters.
+    pub fn insert_audiobook(&self, book: &Book, audio: &Audio) -> Result<(), DbError> {
+        let tx = self.conn.unchecked_transaction()?;
+        self.insert(book)?;
+        self.store_audio(book.id, audio)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Stores the files and chapters of an audiobook, replacing earlier ones.
+    pub fn set_audio(&self, id: BookId, audio: &Audio) -> Result<(), DbError> {
+        let tx = self.conn.unchecked_transaction()?;
+        self.store_audio(id, audio)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn store_audio(&self, id: BookId, audio: &Audio) -> Result<(), DbError> {
+        let id = id.0.to_string();
+        self.conn
+            .execute("DELETE FROM audio_tracks WHERE book_id = ?1", [&id])?;
+        self.conn
+            .execute("DELETE FROM audio_chapters WHERE book_id = ?1", [&id])?;
+        let mut stmt = self.conn.prepare(
+            "INSERT INTO audio_tracks (book_id, position, path, hash, duration_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
+        for (i, track) in (0_i64..).zip(&audio.tracks) {
+            stmt.execute(params![
+                id,
+                i,
+                track.path.to_string_lossy(),
+                track.hash,
+                millis(track.duration)
+            ])?;
+        }
+        let mut stmt = self.conn.prepare(
+            "INSERT INTO audio_chapters (book_id, position, title, start_ms)
+             VALUES (?1, ?2, ?3, ?4)",
+        )?;
+        for (i, chapter) in (0_i64..).zip(&audio.chapters) {
+            stmt.execute(params![id, i, chapter.title, millis(chapter.start)])?;
+        }
+        Ok(())
+    }
+
+    /// The files and chapters of an audiobook; `None` if it was added before Folio
+    /// could play it.
+    pub fn audio(&self, id: BookId) -> Result<Option<Audio>, DbError> {
+        let id = id.0.to_string();
+        let mut stmt = self.conn.prepare(
+            "SELECT path, hash, duration_ms FROM audio_tracks WHERE book_id = ?1 ORDER BY position",
+        )?;
+        let tracks: Vec<AudioTrack> = stmt
+            .query_map([&id], |r| {
+                Ok(AudioTrack {
+                    path: PathBuf::from(r.get::<_, String>(0)?),
+                    hash: r.get(1)?,
+                    duration: from_millis(r.get(2)?),
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        if tracks.is_empty() {
+            return Ok(None);
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT title, start_ms FROM audio_chapters WHERE book_id = ?1 ORDER BY position",
+        )?;
+        let chapters = stmt
+            .query_map([&id], |r| {
+                Ok(AudioChapter {
+                    title: r.get(0)?,
+                    start: from_millis(r.get(1)?),
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Some(Audio { tracks, chapters }))
+    }
+
+    /// How fast an audiobook plays; 1 is normal.
+    #[allow(clippy::cast_possible_truncation)] // stored from an f32
+    pub fn speed(&self, id: BookId) -> Result<f32, DbError> {
+        let speed: Option<f64> = self.conn.query_row(
+            "SELECT speed FROM books WHERE id = ?1",
+            [id.0.to_string()],
+            |r| r.get(0),
+        )?;
+        Ok(speed.map_or(1.0, |s| s as f32))
+    }
+
+    /// Remembers how fast an audiobook plays.
+    pub fn set_speed(&self, id: BookId, speed: f32) -> Result<(), DbError> {
+        self.conn.execute(
+            "UPDATE books SET speed = ?2 WHERE id = ?1",
+            params![id.0.to_string(), f64::from(speed)],
+        )?;
+        Ok(())
+    }
+
+    /// Hashes of every book, for duplicate detection during import. Files that are only
+    /// a part of an audiobook have [`PART`] in front of theirs.
+    ///
+    /// [`PART`]: crate::import::PART
     pub fn hashes(&self) -> Result<HashSet<String>, DbError> {
-        let mut stmt = self.conn.prepare("SELECT hash FROM books")?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT hash FROM books UNION SELECT '{}' || t.hash FROM audio_tracks t
+             JOIN books b ON b.id = t.book_id WHERE b.hash <> t.hash",
+            crate::import::PART
+        ))?;
         let hashes = stmt
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
@@ -686,7 +824,7 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use time::Duration;
+    use time::Duration as Span;
 
     fn book(title: &str, author: &str, kind: Kind) -> Book {
         Book {
@@ -721,12 +859,12 @@ mod tests {
     fn sample() -> Library {
         let lib = Library::open_in_memory().unwrap();
         let mut emma = book("Emma", "Jane Austen", Kind::Epub);
-        emma.added_at += Duration::days(2);
+        emma.added_at += Span::days(2);
         lib.insert(&emma).unwrap();
         lib.insert(&book("The Hobbit", "J. R. R. Tolkien", Kind::Audiobook))
             .unwrap();
         let mut dune = book("Dune", "Frank Herbert", Kind::Pdf);
-        dune.added_at += Duration::days(1);
+        dune.added_at += Span::days(1);
         lib.insert(&dune).unwrap();
         lib
     }
@@ -1120,5 +1258,44 @@ mod tests {
         lib.delete_collection(shelf.id).unwrap();
         assert!(lib.collections().unwrap().is_empty());
         assert_eq!(lib.books(Filter::All, Sort::Title, "").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn audiobooks_keep_files_chapters_and_speed() {
+        let lib = Library::open_in_memory().unwrap();
+        let book = book("Long Walk", "Ann", Kind::Audiobook);
+        let track = |n: u64| AudioTrack {
+            path: format!("/books/{n}.mp3").into(),
+            hash: format!("part{n}"),
+            duration: Duration::from_millis(60_000 + n),
+        };
+        let chapter = |title: &str, start| AudioChapter {
+            title: title.into(),
+            start: Duration::from_millis(start),
+        };
+        let audio = Audio {
+            tracks: vec![track(1), track(2)],
+            chapters: vec![chapter("One", 0), chapter("Two", 60_001)],
+        };
+        lib.insert_audiobook(&book, &audio).unwrap();
+        assert_eq!(lib.audio(book.id).unwrap().as_ref(), Some(&audio));
+        assert_eq!(audio.duration(), Duration::from_millis(120_003));
+        assert_eq!(audio.chapter_at(Duration::from_secs(60)), 0);
+        assert_eq!(audio.chapter_at(Duration::from_millis(60_001)), 1);
+        assert_eq!(audio.chapter_end(0), Duration::from_millis(60_001));
+        assert_eq!(audio.chapter_end(1), audio.duration());
+        assert!(matches!(
+            lib.insert_audiobook(&book, &audio),
+            Err(DbError::Duplicate)
+        ));
+
+        assert!((lib.speed(book.id).unwrap() - 1.0).abs() < 1e-6);
+        lib.set_speed(book.id, 1.75).unwrap();
+        assert!((lib.speed(book.id).unwrap() - 1.75).abs() < 1e-6);
+        assert!(lib.hashes().unwrap().contains("part:part2"));
+
+        lib.remove(book.id).unwrap();
+        assert_eq!(lib.audio(book.id).unwrap(), None);
+        assert!(lib.hashes().unwrap().is_empty());
     }
 }

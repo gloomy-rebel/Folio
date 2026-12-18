@@ -1,6 +1,7 @@
 //! Library domain types.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -84,6 +85,56 @@ impl Book {
     pub fn is_finished(&self) -> bool {
         self.finished_at.is_some()
     }
+}
+
+/// The files and chapters of an audiobook.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Audio {
+    /// The files, in the order they play.
+    pub tracks: Vec<AudioTrack>,
+    /// The chapters, in order; the first one starts at the beginning.
+    pub chapters: Vec<AudioChapter>,
+}
+
+impl Audio {
+    /// How long the whole book plays.
+    pub fn duration(&self) -> Duration {
+        self.tracks.iter().map(|t| t.duration).sum()
+    }
+
+    /// The chapter playing at a time.
+    pub fn chapter_at(&self, at: Duration) -> usize {
+        self.chapters
+            .partition_point(|c| c.start <= at)
+            .saturating_sub(1)
+    }
+
+    /// When a chapter ends: where the next one starts, or the book ends.
+    pub fn chapter_end(&self, chapter: usize) -> Duration {
+        self.chapters
+            .get(chapter + 1)
+            .map_or_else(|| self.duration(), |next| next.start)
+    }
+}
+
+/// One file of an audiobook.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioTrack {
+    /// Where it is.
+    pub path: PathBuf,
+    /// BLAKE3 hash of its contents.
+    pub hash: String,
+    /// How long it plays.
+    pub duration: Duration,
+}
+
+/// A chapter of an audiobook.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioChapter {
+    /// Its title.
+    pub title: String,
+    /// When it starts in the whole book.
+    pub start: Duration,
 }
 
 /// A user-defined collection of books.

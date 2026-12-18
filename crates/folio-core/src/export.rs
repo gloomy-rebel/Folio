@@ -89,6 +89,9 @@ fn markdown(book: &Book, entries: &[(String, &Annotation)]) -> String {
         }
         if a.kind == MarkKind::Bookmark {
             let _ = writeln!(out, "\n🔖 {}", escape(&a.text));
+            if !a.note.trim().is_empty() {
+                let _ = writeln!(out, "\n{}", a.note.trim());
+            }
             continue;
         }
         out.push('\n');
