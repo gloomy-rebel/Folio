@@ -430,6 +430,77 @@ pub enum Length {
     Auto,
 }
 
+/// Whether a `background-color` (or `background`) value paints something the
+/// reader should show: any colour that is neither transparent nor nearly white.
+/// The reader draws its own theme-aware tint, so only presence matters.
+pub fn visible_background(value: &str) -> bool {
+    value
+        .split_whitespace()
+        .find_map(color)
+        .is_some_and(|[r, g, b, a]| a > 0.1 && (0.2126 * r + 0.7152 * g + 0.0722 * b) < 0.985)
+}
+
+/// Parses a CSS colour (`#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()` or a
+/// few names) into RGBA components between 0 and 1.
+fn color(token: &str) -> Option<[f32; 4]> {
+    let token = token.trim().trim_end_matches(';').to_ascii_lowercase();
+    let hex = |s: &str| u8::from_str_radix(s, 16).ok().map(|v| f32::from(v) / 255.0);
+    if let Some(h) = token.strip_prefix('#') {
+        let digits: Vec<char> = h.chars().collect();
+        return match digits.len() {
+            3 | 4 => {
+                let c: Option<Vec<f32>> = digits.iter().map(|d| hex(&format!("{d}{d}"))).collect();
+                let c = c?;
+                Some([c[0], c[1], c[2], c.get(3).copied().unwrap_or(1.0)])
+            }
+            6 | 8 => Some([
+                hex(&h[0..2])?,
+                hex(&h[2..4])?,
+                hex(&h[4..6])?,
+                if h.len() == 8 { hex(&h[6..8])? } else { 1.0 },
+            ]),
+            _ => None,
+        };
+    }
+    if let Some(args) = token
+        .strip_prefix("rgba(")
+        .or_else(|| token.strip_prefix("rgb("))
+        .and_then(|t| t.strip_suffix(')'))
+    {
+        let parts: Vec<f32> = args
+            .split([',', ' ', '/'])
+            .filter(|p| !p.is_empty())
+            .filter_map(|p| {
+                p.strip_suffix('%').map_or_else(
+                    || p.parse().ok(),
+                    |v| v.parse::<f32>().ok().map(|v| v * 2.55),
+                )
+            })
+            .collect();
+        if parts.len() < 3 {
+            return None;
+        }
+        let alpha = parts.get(3).copied().unwrap_or(1.0);
+        return Some([
+            parts[0] / 255.0,
+            parts[1] / 255.0,
+            parts[2] / 255.0,
+            alpha.min(1.0),
+        ]);
+    }
+    match token.as_str() {
+        "transparent" => Some([0.0, 0.0, 0.0, 0.0]),
+        "white" => Some([1.0, 1.0, 1.0, 1.0]),
+        "black" => Some([0.0, 0.0, 0.0, 1.0]),
+        "silver" => Some([0.75, 0.75, 0.75, 1.0]),
+        "gray" | "grey" => Some([0.5, 0.5, 0.5, 1.0]),
+        "lightgray" | "lightgrey" => Some([0.83, 0.83, 0.83, 1.0]),
+        "whitesmoke" => Some([0.96, 0.96, 0.96, 1.0]),
+        "gainsboro" => Some([0.86, 0.86, 0.86, 1.0]),
+        _ => None,
+    }
+}
+
 /// Parses a single length token.
 pub fn length(value: &str) -> Option<Length> {
     let v = value.trim().to_ascii_lowercase();

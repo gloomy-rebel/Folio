@@ -95,7 +95,10 @@ impl<'a, Message> PageView<'a, Message> {
             return None;
         }
         self.layout.items.iter().find_map(|item| {
-            let ItemKind::Text { paragraph, links } = &item.kind else {
+            let ItemKind::Text {
+                paragraph, links, ..
+            } = &item.kind
+            else {
                 return None;
             };
             if !item.bounds.contains(flow) {
@@ -104,7 +107,10 @@ impl<'a, Message> PageView<'a, Message> {
             let x = item.bounds.x + text_offset(paragraph, item.bounds.width);
             let local = Point::new(flow.x - x, flow.y - item.bounds.y);
             let span = paragraph.hit_span(local)?;
-            links.get(span)?.as_ref()
+            links
+                .get(span)?
+                .as_ref()
+                .filter(|link| link.is_followable())
         })
     }
 }
@@ -153,15 +159,35 @@ where
         let color = self.color;
 
         renderer.with_layer(clip, |renderer| {
+            // Publisher backgrounds, as a quiet tint of the text colour so they
+            // suit every reading theme.
+            for backdrop in &self.layout.backdrops {
+                if backdrop.y + backdrop.height < from || backdrop.y > to {
+                    continue;
+                }
+                renderer.fill_quad(
+                    Quad {
+                        bounds: *backdrop + offset,
+                        border: iced::Border::default().rounded(4.0),
+                        ..Quad::default()
+                    },
+                    Color { a: 0.07, ..color },
+                );
+            }
             for item in &self.layout.items {
                 if item.bounds.y + item.bounds.height < from || item.bounds.y > to {
                     continue;
                 }
                 let target = item.bounds + offset;
                 match &item.kind {
-                    ItemKind::Text { paragraph, .. } => {
+                    ItemKind::Text {
+                        paragraph, marker, ..
+                    } => {
                         let x = target.x + text_offset(paragraph, target.width);
                         renderer.fill_paragraph(paragraph, Point::new(x, target.y), color, clip);
+                        if let Some((marker, position)) = marker {
+                            renderer.fill_paragraph(marker, *position + offset, color, clip);
+                        }
                     }
                     ItemKind::Image(handle) => {
                         renderer.draw_image(image::Image::new(handle.clone()), target, clip);
@@ -257,7 +283,10 @@ mod tests {
         let view: PageView<'_, ()> = page(&laid, 0);
         for (item_index, span) in [(0, 2), (1, 0)] {
             let item = &laid.items[item_index];
-            let ItemKind::Text { paragraph, links } = &item.kind else {
+            let ItemKind::Text {
+                paragraph, links, ..
+            } = &item.kind
+            else {
                 panic!()
             };
             assert!(links[span].is_some(), "span {span} of item {item_index}");

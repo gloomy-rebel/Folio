@@ -60,6 +60,9 @@ pub enum ItemKind {
         paragraph: Paragraph,
         /// Link target of each span, by span index.
         links: Vec<Option<Link>>,
+        /// A list marker hanging in the margin, and its top-left corner in flow
+        /// coordinates.
+        marker: Option<(Paragraph, iced::Point)>,
     },
     /// An image.
     Image(image::Handle),
@@ -104,6 +107,9 @@ pub struct ChapterLayout {
     pub pages: Vec<Page>,
     /// Total height of the flow.
     pub height: f32,
+    /// Publisher backgrounds (code listings, sidebars) in flow coordinates.
+    /// Consecutive blocks with a background share one rectangle.
+    pub backdrops: Vec<Rectangle>,
 }
 
 impl ChapterLayout {
@@ -171,6 +177,8 @@ pub fn layout(book: &Book, index: usize, typography: &Typography, column: Size) 
     let mut atoms: Vec<Atom> = Vec::new();
     let mut y = 0.0f32;
     let mut previous_margin = 0.0f32;
+    let mut backdrops: Vec<Rectangle> = Vec::new();
+    let mut previous_background = false;
     let blocks = book
         .chapters
         .get(index)
@@ -188,8 +196,33 @@ pub fn layout(book: &Book, index: usize, typography: &Typography, column: Size) 
         } else {
             y + gap
         };
-        let left = (block.margin_left * base).min(column.width * 0.3);
+        let mut left = (block.margin_left * base).min(column.width * 0.3);
         let right = (block.margin_right * base).min(column.width * 0.3);
+        // A hanging marker needs room in the margin; indent the block if there is none.
+        let marker = block.marker.as_ref().map(|run| {
+            let size = base * run.style.size;
+            let paragraph = Paragraph::with_spans(text::Text {
+                content: &[Span::<'_, (), Font>::new(run.text.as_str())
+                    .size(Pixels(size))
+                    .font(font_for(
+                        typography.font,
+                        run.style.italic,
+                        run.style.bold,
+                        run.style.monospace,
+                    ))],
+                bounds: Size::INFINITE,
+                size: Pixels(size),
+                line_height: text::LineHeight::Relative(typography.line_height),
+                font: typography.font,
+                align_x: text::Alignment::Left,
+                align_y: alignment::Vertical::Top,
+                shaping: text::Shaping::Advanced,
+                wrapping: text::Wrapping::None,
+            });
+            let room = paragraph.min_width() + size * 0.5;
+            left = left.max(room.min(column.width * 0.3));
+            (paragraph, room)
+        });
         let width = (column.width - left - right).max(column.width * 0.4);
 
         let (item, keep) = match &block.kind {
@@ -226,7 +259,7 @@ pub fn layout(book: &Book, index: usize, typography: &Typography, column: Size) 
                         .font(font_for(
                             typography.font,
                             style.italic,
-                            style.bold || *heading,
+                            style.bold,
                             style.monospace,
                         ));
                     if style.link.is_some() {
@@ -250,6 +283,8 @@ pub fn layout(book: &Book, index: usize, typography: &Typography, column: Size) 
                 } else {
                     typography.line_height
                 };
+                let marker =
+                    marker.map(|(paragraph, room)| (paragraph, iced::Point::new(left - room, top)));
                 let paragraph = Paragraph::with_spans(text::Text {
                     content: spans.as_slice(),
                     bounds: Size::new(width, f32::INFINITY),
@@ -296,7 +331,11 @@ pub fn layout(book: &Book, index: usize, typography: &Typography, column: Size) 
                         ),
                         block: block_index,
                         lines: flow_lines,
-                        kind: ItemKind::Text { paragraph, links },
+                        kind: ItemKind::Text {
+                            paragraph,
+                            links,
+                            marker,
+                        },
                     },
                     *heading,
                 )
@@ -350,6 +389,25 @@ pub fn layout(book: &Book, index: usize, typography: &Typography, column: Size) 
             }
         };
 
+        if block.background {
+            let [pad_top, pad_right, pad_bottom, pad_left] = block.padding.map(|p| p * base);
+            let bottom = item.lines.last().map_or(top, |l| l.bottom);
+            let rect = Rectangle::new(
+                iced::Point::new((left - pad_left).max(0.0), top - pad_top),
+                Size::new(
+                    (column.width - right + pad_right).min(column.width)
+                        - (left - pad_left).max(0.0),
+                    bottom + pad_bottom - (top - pad_top),
+                ),
+            );
+            match backdrops.last_mut() {
+                // One listing, one box: join it to the box of the block before.
+                Some(last) if previous_background => *last = last.union(&rect),
+                _ => backdrops.push(rect),
+            }
+        }
+        previous_background = block.background;
+
         let count = item.lines.len();
         for (i, line) in item.lines.iter().enumerate() {
             atoms.push(Atom {
@@ -373,6 +431,7 @@ pub fn layout(book: &Book, index: usize, typography: &Typography, column: Size) 
         items,
         pages,
         height: y,
+        backdrops,
     }
 }
 
@@ -415,6 +474,10 @@ fn paginate(atoms: &[Atom], height: f32, chapter: usize) -> Vec<Page> {
                 // …and its first line alone at the bottom (orphan).
                 if b > first + 1 && atoms[b - 1].first_of_block && !atoms[b - 1].last_of_block {
                     b -= 1;
+                    // Moving that line can leave a heading behind; it goes too.
+                    while b > first + 1 && atoms[b - 1].keep_with_next {
+                        b -= 1;
+                    }
                 }
             }
             pages.push(Page {
@@ -621,5 +684,94 @@ mod indent_tests {
             xs.iter().all(|x| (x - xs[0]).abs() < 0.5 && *x > 10.0),
             "{xs:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod block_tests {
+    use super::*;
+    use crate::book::Chapter;
+    use crate::css::Stylesheet;
+    use crate::{content, dom};
+
+    fn laid(html: &str, css: &str, column: Size) -> (Book, ChapterLayout) {
+        let root = dom::parse(html);
+        let chapter = Chapter {
+            path: "c.xhtml".into(),
+            linear: true,
+            content: content::build(&root, &Stylesheet::parse(css), &|h| (h.to_owned(), None)),
+            heading: None,
+        };
+        let book = Book::from_chapters(vec![chapter]);
+        let laid = layout(&book, 0, &Typography::default(), column);
+        (book, laid)
+    }
+
+    #[test]
+    fn markers_hang_left_of_the_text() {
+        let long = "word ".repeat(60);
+        let (_, laid) = laid(
+            &format!("<html><body><p>Intro.</p><ul><li>{long}</li></ul></body></html>"),
+            "",
+            Size::new(400.0, 2000.0),
+        );
+        let item = &laid.items[1];
+        let ItemKind::Text { marker, .. } = &item.kind else {
+            panic!()
+        };
+        let (marker, at) = marker.as_ref().expect("a hanging marker");
+        // The marker sits wholly in the margin, left of every line of text.
+        assert!(at.x + marker.min_width() < item.bounds.x);
+        assert!(item.lines.len() > 2, "the item wraps");
+        assert_eq!(at.y, item.bounds.y);
+    }
+
+    #[test]
+    fn a_listing_is_one_box() {
+        let (_, laid) = laid(
+            "<html><body><p>Before.</p>\
+             <div class='code'><div>line one</div></div>\
+             <div class='code'><div>line two</div></div>\
+             <div class='code'><div>line three</div></div>\
+             <p>After.</p>\
+             <div class='code'><div>another listing</div></div></body></html>",
+            ".code { background-color: #f2f2f2; padding: 0.25em 0 0.5em 0 }",
+            Size::new(500.0, 2000.0),
+        );
+        assert_eq!(laid.backdrops.len(), 2, "{:?}", laid.backdrops);
+        let first = laid.backdrops[0];
+        let line = |i: usize| laid.items[i].bounds;
+        // The box covers all three lines and the padding around them.
+        assert!(first.y < line(1).y && first.y + first.height > line(3).y + line(3).height);
+        // It stops before the paragraph after it.
+        assert!(first.y + first.height <= line(4).y);
+    }
+
+    #[test]
+    fn styled_headings_stay_with_their_text() {
+        // A heading-like div right where a page would end.
+        let filler =
+            "<div class='p'>Some body text that fills a line or two of the page.</div>".repeat(9);
+        let html = format!(
+            "<html><body>{filler}<div class='h'>A Section Heading</div><div class='p'>{}</div></body></html>",
+            "The section's first paragraph. ".repeat(8)
+        );
+        for height in (300..700).step_by(7) {
+            let (book, laid) = laid(
+                &html,
+                ".h { font-size: 1.5rem } .p { font-size: 1rem }",
+                Size::new(420.0, height as f32),
+            );
+            let heading = book.chapters[0].content.blocks.len() - 2;
+            for page in &laid.pages[..laid.pages.len() - 1] {
+                let last = laid
+                    .items
+                    .iter()
+                    .filter(|i| i.bounds.y >= page.top && i.bounds.y < page.bottom)
+                    .last()
+                    .unwrap();
+                assert_ne!(last.block, heading, "heading stranded at height {height}");
+            }
+        }
     }
 }

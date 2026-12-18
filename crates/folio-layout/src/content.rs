@@ -89,6 +89,23 @@ pub enum Link {
     External(String),
 }
 
+impl Link {
+    /// Whether following the link does something: internal links move within the
+    /// book, and web and email links open in the system's apps. Other schemes
+    /// (`javascript:`, `file:` and the like) are never followed.
+    pub fn is_followable(&self) -> bool {
+        match self {
+            Self::Internal { .. } => true,
+            Self::External(url) => {
+                let url = url.trim().to_ascii_lowercase();
+                url.starts_with("http://")
+                    || url.starts_with("https://")
+                    || url.starts_with("mailto:")
+            }
+        }
+    }
+}
+
 /// The style of a run of text.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RunStyle {
@@ -159,6 +176,12 @@ pub struct Block {
     pub margin_right: f32,
     /// Whether a new page starts before this block.
     pub page_break_before: bool,
+    /// A list marker ("•", "3.") drawn hanging in the left margin, outside the text.
+    pub marker: Option<Run>,
+    /// Whether the publisher gave the block a background (a code listing, a sidebar).
+    pub background: bool,
+    /// Padding inside that background (top, right, bottom, left), in root ems.
+    pub padding: [f32; 4],
 }
 
 impl Block {
@@ -245,6 +268,7 @@ struct Style {
     break_before: bool,
     break_after: bool,
     script: Script,
+    background: bool,
 }
 
 impl Style {
@@ -268,6 +292,7 @@ impl Style {
             break_before: false,
             break_after: false,
             script: Script::Normal,
+            background: false,
         }
     }
 
@@ -279,6 +304,7 @@ impl Style {
             break_before: false,
             break_after: false,
             script: Script::Normal,
+            background: false,
             ..self.clone()
         }
     }
@@ -354,6 +380,7 @@ impl Style {
                 };
             }
             "text-indent" => self.indent = css::length(v).unwrap_or(self.indent),
+            "background-color" | "background" => self.background = css::visible_background(v),
             "margin" => self.margin = css::box_sides(v).unwrap_or(self.margin),
             "padding" => self.padding = css::box_sides(v).unwrap_or(self.padding),
             "white-space" => self.preformatted = v.starts_with("pre"),
@@ -480,22 +507,30 @@ fn alpha(n: usize) -> String {
 fn marker(style: ListStyle, n: usize) -> Option<String> {
     Some(match style {
         ListStyle::None => return None,
-        ListStyle::Disc => "•\u{2002}".into(),
-        ListStyle::Circle => "◦\u{2002}".into(),
-        ListStyle::Square => "▪\u{2002}".into(),
-        ListStyle::Decimal => format!("{n}.\u{2002}"),
-        ListStyle::LowerAlpha => format!("{}.\u{2002}", alpha(n)),
-        ListStyle::UpperAlpha => format!("{}.\u{2002}", alpha(n).to_uppercase()),
-        ListStyle::LowerRoman => format!("{}.\u{2002}", roman(n)),
-        ListStyle::UpperRoman => format!("{}.\u{2002}", roman(n).to_uppercase()),
+        ListStyle::Disc => "•".into(),
+        ListStyle::Circle => "◦".into(),
+        ListStyle::Square => "▪".into(),
+        ListStyle::Decimal => format!("{n}."),
+        ListStyle::LowerAlpha => format!("{}.", alpha(n)),
+        ListStyle::UpperAlpha => format!("{}.", alpha(n).to_uppercase()),
+        ListStyle::LowerRoman => format!("{}.", roman(n)),
+        ListStyle::UpperRoman => format!("{}.", roman(n).to_uppercase()),
     })
 }
 
+/// The least room between a background box's edge and its text, in root ems.
+const MIN_BOX_INSET: f32 = 0.6;
+
 /// Style of the innermost block container, applied to its anonymous text.
 #[derive(Debug, Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)] // mirrors independent CSS properties
 struct Container {
     align: Align,
     indent: f32,
+    /// A negative `text-indent`: a leading marker hangs in the margin.
+    hang: bool,
+    background: bool,
+    padding: [f32; 4],
     size: f32,
     preformatted: bool,
     heading: bool,
@@ -514,6 +549,9 @@ struct Builder<'a> {
     pending_break: bool,
     pending_anchors: Vec<String>,
     marker: Option<(String, RunStyle)>,
+    /// The marker of the list item whose first block is being collected.
+    block_marker: Option<Run>,
+    pending_marker: Option<Run>,
     counters: Vec<usize>,
 }
 
@@ -533,6 +571,9 @@ pub fn build(
         container: Container {
             align: Align::Start,
             indent: 0.0,
+            hang: false,
+            background: false,
+            padding: [0.0; 4],
             size: 1.0,
             preformatted: false,
             heading: false,
@@ -543,6 +584,8 @@ pub fn build(
         pending_break: false,
         pending_anchors: Vec::new(),
         marker: None,
+        block_marker: None,
+        pending_marker: None,
         counters: Vec::new(),
     };
     let mut ancestors = Vec::new();
@@ -556,6 +599,7 @@ pub fn build(
         &mut ancestors,
     );
     builder.flush();
+    mark_styled_headings(&mut builder.content.blocks);
     let last = builder.content.blocks.len().saturating_sub(1);
     for id in std::mem::take(&mut builder.pending_anchors) {
         builder.content.anchors.entry(id).or_insert(last);
@@ -667,16 +711,39 @@ impl Builder<'_> {
         if is_block {
             self.flush();
             self.open_box(&style);
+            let indent = style.ems(style.indent);
+            // A box with its own background draws its padding inside it. Boxes
+            // inside it inherit that padding: the layout joins their rectangles
+            // into one, so the padding frames the whole box once.
+            let mut padding = if style.background {
+                [0, 1, 2, 3].map(|i| style.ems(style.padding[i]).clamp(0.0, 8.0))
+            } else {
+                saved.padding
+            };
+            // Text never touches the edge of its box: boxes get a little room at
+            // the sides even when the publisher gave them none.
+            let (mut inset_left, mut inset_right) = (0.0, 0.0);
+            if style.background {
+                inset_right = (MIN_BOX_INSET - padding[1]).max(0.0);
+                inset_left = (MIN_BOX_INSET - padding[3]).max(0.0);
+                padding[1] += inset_right;
+                padding[3] += inset_left;
+            }
             self.container = Container {
                 align: style.align,
-                indent: style.ems(style.indent).clamp(0.0, 4.0),
+                indent: indent.clamp(0.0, 4.0),
+                hang: indent < -0.2,
+                background: style.background || saved.background,
+                padding,
                 size: style.size,
                 preformatted: style.preformatted,
                 heading: matches!(e.name.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6"),
                 left: saved.left
-                    + (style.ems(style.margin[3]) + style.ems(style.padding[3])).clamp(0.0, 6.0),
+                    + (style.ems(style.margin[3]) + style.ems(style.padding[3])).clamp(0.0, 6.0)
+                    + inset_left,
                 right: saved.right
-                    + (style.ems(style.margin[1]) + style.ems(style.padding[1])).clamp(0.0, 6.0),
+                    + (style.ems(style.margin[1]) + style.ems(style.padding[1])).clamp(0.0, 6.0)
+                    + inset_right,
             };
             if style.display == Display::ListItem {
                 if let Some(counter) = self.counters.last_mut() {
@@ -732,6 +799,7 @@ impl Builder<'_> {
         if is_block {
             self.flush();
             self.marker = None;
+            self.block_marker = None;
             self.close_box(&style);
             self.container = saved;
         }
@@ -800,7 +868,10 @@ impl Builder<'_> {
             out
         };
         if let Some((marker, marker_style)) = self.marker.take() {
-            self.append(marker, marker_style);
+            self.block_marker = Some(Run {
+                text: marker,
+                style: marker_style,
+            });
         }
         self.append(out, run);
     }
@@ -832,6 +903,10 @@ impl Builder<'_> {
             }
         }
         runs.retain(|r| !r.text.is_empty());
+        let mut marker = self.block_marker.take();
+        if marker.is_none() && self.container.hang {
+            marker = split_marker(&mut runs);
+        }
         let visible = runs
             .iter()
             .any(|r| r.text.chars().any(|c| !c.is_whitespace() || c == '\u{a0}'));
@@ -839,6 +914,7 @@ impl Builder<'_> {
             return;
         }
         let c = self.container;
+        self.pending_marker = marker;
         self.emit(BlockKind::Text {
             runs,
             align: c.align,
@@ -861,7 +937,83 @@ impl Builder<'_> {
             margin_left: self.container.left,
             margin_right: self.container.right,
             page_break_before: std::mem::take(&mut self.pending_break) && index > 0,
+            marker: self.pending_marker.take(),
+            background: self.container.background,
+            padding: self.container.padding,
         });
+    }
+}
+
+/// Splits a hanging marker ("●", "•", "1.", "a)") and the spaces after it off the
+/// start of `runs`. Used for paragraphs with a negative `text-indent`, which is how
+/// many converters (Kindle Create among them) lay out bullets.
+fn split_marker(runs: &mut Vec<Run>) -> Option<Run> {
+    let text: String = runs.iter().map(|r| r.text.as_str()).collect();
+    let token_end = text.find(|c: char| c.is_whitespace())?;
+    let token = &text[..token_end];
+    let is_marker = match token.chars().count() {
+        1 => !token.chars().all(char::is_alphanumeric),
+        2..=4 => {
+            let (body, last) = token.split_at(token.len() - 1);
+            matches!(last, "." | ")") && body.chars().all(char::is_alphanumeric)
+        }
+        _ => false,
+    };
+    let rest = text[token_end..].trim_start();
+    if !is_marker || rest.is_empty() {
+        return None;
+    }
+    let style = runs.first()?.style.clone();
+    // Drop the marker and the spaces after it from the runs, which may span several.
+    let mut skip = text.len() - rest.len();
+    while skip > 0 {
+        let first = runs.first_mut()?;
+        if first.text.len() <= skip {
+            skip -= first.text.len();
+            runs.remove(0);
+        } else {
+            first.text.drain(..skip);
+            skip = 0;
+        }
+    }
+    Some(Run {
+        text: token.to_owned(),
+        style,
+    })
+}
+
+/// Marks short, prominent one-line blocks as headings, so they stay with the text
+/// after them. Converters such as Kindle Create write headings as styled `div`s.
+fn mark_styled_headings(blocks: &mut [Block]) {
+    for block in blocks {
+        if block.marker.is_some() || block.background {
+            continue;
+        }
+        let BlockKind::Text {
+            runs,
+            size,
+            preformatted: false,
+            heading,
+            ..
+        } = &mut block.kind
+        else {
+            continue;
+        };
+        if *heading {
+            continue;
+        }
+        let text: String = runs.iter().map(|r| r.text.as_str()).collect();
+        let text = text.trim();
+        let prominent = runs
+            .iter()
+            .filter(|r| !r.text.trim().is_empty())
+            .all(|r| r.style.bold || r.style.size >= 1.15)
+            || *size >= 1.15;
+        let short = !text.is_empty() && text.chars().count() <= 100 && !text.contains('\n');
+        let sentence = text.ends_with(['.', ',', ';', ':']);
+        if prominent && short && !sentence {
+            *heading = true;
+        }
     }
 }
 
@@ -958,6 +1110,78 @@ mod tests {
         assert!(!c.blocks[0].page_break_before);
     }
 
+    /// Markup as Kindle Create writes it: styled `div`s, bullets made of a "●" and
+    /// non-breaking spaces with a negative indent, and code lines in grey boxes.
+    const KINDLE: &str = "<html><body>\
+        <div class='h'>Function Contracts</div>\
+        <div class='p'>A function contract describes obligations.</div>\
+        <div class='b'><span>\u{25CF}</span><span>\u{a0}\u{a0}\u{a0} </span><span>Preconditions of what must be true.</span></div>\
+        <div class='code'><div><span>def f():</span></div></div>\
+        <div class='code'><div><span>\u{a0} return 1</span></div></div>\
+        <div class='p'>Why it matters?</div>\
+        <div class='p'><b>Output:</b></div>\
+        <div class='p'><b>A bold lead-in</b></div>\
+        </body></html>";
+    const KINDLE_CSS: &str = ".h { font-size: 1.5rem } .p { font-size: 1rem } \
+        .b { margin-left: 7%; text-indent: -4.7% } \
+        .code { background-color: #f2f2f2; padding-bottom: 0.5em; padding-top: 0.25em }";
+
+    #[test]
+    fn negative_indents_hang_their_bullets() {
+        let c = content(KINDLE, KINDLE_CSS);
+        let bullet = &c.blocks[2];
+        assert_eq!(bullet.text(), "Preconditions of what must be true.");
+        assert_eq!(
+            bullet.marker.as_ref().map(|m| m.text.as_str()),
+            Some("\u{25CF}")
+        );
+        // An ordinary paragraph keeps its text.
+        assert!(c.blocks[1].marker.is_none());
+        // Numbers count, words do not.
+        let mut runs = vec![Run {
+            text: "12. Twelve".into(),
+            style: RunStyle::default(),
+        }];
+        assert_eq!(split_marker(&mut runs).map(|m| m.text), Some("12.".into()));
+        assert_eq!(runs[0].text, "Twelve");
+        let mut runs = vec![Run {
+            text: "Hello world".into(),
+            style: RunStyle::default(),
+        }];
+        assert!(split_marker(&mut runs).is_none());
+    }
+
+    #[test]
+    fn styled_divs_can_be_headings() {
+        let c = content(KINDLE, KINDLE_CSS);
+        let heading = |i: usize| matches!(c.blocks[i].kind, BlockKind::Text { heading: true, .. });
+        assert!(heading(0), "a large one-line div");
+        assert!(!heading(1), "body text");
+        assert!(!heading(2), "a bullet");
+        assert!(!heading(3), "a code line");
+        assert!(!heading(5), "a short line of body text");
+        assert!(!heading(6), "a bold label ending in a colon");
+        assert!(heading(7), "a bold line on its own");
+    }
+
+    #[test]
+    fn backgrounds_keep_their_padding() {
+        let c = content(KINDLE, KINDLE_CSS);
+        let code = &c.blocks[3];
+        assert!(code.background);
+        // The publisher's top and bottom padding, and a little room at the sides.
+        assert_eq!(code.padding, [0.25, MIN_BOX_INSET, 0.5, MIN_BOX_INSET]);
+        assert!((code.margin_left - MIN_BOX_INSET).abs() < 1e-6);
+        assert!(!c.blocks[1].background);
+        // White and transparent backgrounds are not drawn.
+        let c = content(
+            "<html><body><p style='background: white'>a</p><p style='background-color: transparent'>b</p><p style='background:#eee'>c</p></body></html>",
+            "",
+        );
+        let drawn: Vec<bool> = c.blocks.iter().map(|b| b.background).collect();
+        assert_eq!(drawn, [false, false, true]);
+    }
+
     #[test]
     fn lists_links_images_and_breaks() {
         let c = content(
@@ -968,10 +1192,13 @@ mod tests {
                <p><img src="images/a.png" alt="A"/></p><hr/></body></html>"#,
             "",
         );
-        assert_eq!(
-            texts(&c)[..3],
-            ["3.\u{2002}three", "4.\u{2002}four", "plain"]
-        );
+        // Markers hang outside the text, so wrapped lines align with it.
+        assert_eq!(texts(&c)[..3], ["three", "four", "plain"]);
+        let markers: Vec<_> = c.blocks[..3]
+            .iter()
+            .map(|b| b.marker.as_ref().map(|m| m.text.as_str()))
+            .collect();
+        assert_eq!(markers, [Some("3."), Some("4."), None]);
         assert_eq!(texts(&c)[3], "See note1.\nLine two");
         let BlockKind::Text { runs, .. } = &c.blocks[3].kind else {
             panic!()
