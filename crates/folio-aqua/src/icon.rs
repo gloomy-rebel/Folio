@@ -32,11 +32,21 @@ pub enum Icon {
     ChevronLeft,
     ChevronRight,
     Close,
+    Play,
+    Pause,
+    SkipBack,
+    SkipForward,
+    Previous,
+    Next,
+    Quiet,
+    Loud,
+    Moon,
+    Pencil,
 }
 
 impl Icon {
     /// Every icon, for galleries and tests.
-    pub const ALL: [Icon; 20] = [
+    pub const ALL: [Icon; 30] = [
         Icon::Home,
         Icon::Library,
         Icon::Bookmark,
@@ -57,6 +67,16 @@ impl Icon {
         Icon::ChevronLeft,
         Icon::ChevronRight,
         Icon::Close,
+        Icon::Play,
+        Icon::Pause,
+        Icon::SkipBack,
+        Icon::SkipForward,
+        Icon::Previous,
+        Icon::Next,
+        Icon::Quiet,
+        Icon::Loud,
+        Icon::Moon,
+        Icon::Pencil,
     ];
 
     /// The SVG path data of the icon.
@@ -93,6 +113,30 @@ impl Icon {
                 r#"<rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>"#
             }
             Icon::Close => r#"<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>"#,
+            Icon::Play => {
+                r#"<path fill="black" d="M8 5.2v13.6a.8.8 0 0 0 1.2.7l11-6.8a.8.8 0 0 0 0-1.4l-11-6.8a.8.8 0 0 0-1.2.7z"/>"#
+            }
+            Icon::Pause => {
+                r#"<rect fill="black" x="6.5" y="5" width="3.6" height="14" rx=".8"/><rect fill="black" x="13.9" y="5" width="3.6" height="14" rx=".8"/>"#
+            }
+            Icon::SkipBack => {
+                r#"<path d="M5.2 7.8A8.6 8.6 0 1 1 3.4 13"/><path d="M8.6 3.2 4.8 7.6l5.4 1.6"/>"#
+            }
+            Icon::SkipForward => {
+                r#"<path d="M18.8 7.8A8.6 8.6 0 1 0 20.6 13"/><path d="m15.4 3.2 3.8 4.4-5.4 1.6"/>"#
+            }
+            Icon::Previous => {
+                r#"<path fill="black" d="M18.5 6.3v11.4a.6.6 0 0 1-1 .5l-8.2-5.7a.6.6 0 0 1 0-1l8.2-5.7a.6.6 0 0 1 1 .5z"/><path d="M6 6v12"/>"#
+            }
+            Icon::Next => {
+                r#"<path fill="black" d="M5.5 6.3v11.4a.6.6 0 0 0 1 .5l8.2-5.7a.6.6 0 0 0 0-1L6.5 5.8a.6.6 0 0 0-1 .5z"/><path d="M18 6v12"/>"#
+            }
+            Icon::Quiet => r#"<path fill="black" d="M5 9.5h3l4-3.5v12l-4-3.5H5z"/>"#,
+            Icon::Loud => {
+                r#"<path fill="black" d="M3.5 9.5h3l4-3.5v12l-4-3.5h-3z"/><path d="M14 9.2a4 4 0 0 1 0 5.6M16.6 6.6a7.6 7.6 0 0 1 0 10.8"/>"#
+            }
+            Icon::Moon => r#"<path d="M19.5 14.2A8 8 0 0 1 9.8 4.5a8 8 0 1 0 9.7 9.7z"/>"#,
+            Icon::Pencil => r#"<path d="m5 19 1-4L16.5 4.5l3 3L9 18z"/><path d="m14.5 6.5 3 3"/>"#,
             Icon::Plus => r#"<path d="M12 5v14M5 12h14"/>"#,
             Icon::Search => {
                 r#"<circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 4.5 4.5"/>"#

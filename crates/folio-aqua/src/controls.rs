@@ -338,6 +338,48 @@ pub fn text_field<'a, Message: Clone + 'a>(
         .into()
 }
 
+/// A macOS slider from 0 to 1: a thin rail, filled up to a round knob.
+pub fn slider<'a, Message: Clone + 'a>(
+    value: f32,
+    on_change: impl Fn(f32) -> Message + 'a,
+    on_release: Option<Message>,
+) -> Element<'a, Message> {
+    use iced::widget::slider;
+
+    let mut control = slider(0.0..=1.0, value, on_change)
+        .step(0.0005_f32)
+        .height(18)
+        .style(|theme: &Theme, status| {
+            let t = tokens(theme);
+            let held = status == slider::Status::Dragged;
+            slider::Style {
+                rail: slider::Rail {
+                    backgrounds: (
+                        Background::Color(t.accent),
+                        Background::Color(iced::Color { a: 0.14, ..t.label }),
+                    ),
+                    width: 4.0,
+                    border: Border::default().rounded(2.0),
+                },
+                handle: slider::Handle {
+                    shape: slider::HandleShape::Circle {
+                        radius: if held { 7.5 } else { 6.5 },
+                    },
+                    background: Background::Color(iced::Color::WHITE),
+                    border_width: 0.5,
+                    border_color: iced::Color {
+                        a: 0.3,
+                        ..iced::Color::BLACK
+                    },
+                },
+            }
+        });
+    if let Some(message) = on_release {
+        control = control.on_release(message);
+    }
+    control.into()
+}
+
 /// A macOS switch with a leading label.
 pub fn switch<'a, Message: Clone + 'a>(
     label: &'a str,
