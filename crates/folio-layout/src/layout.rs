@@ -63,9 +63,16 @@ pub enum ItemKind {
         /// A list marker hanging in the margin, and its top-left corner in flow
         /// coordinates.
         marker: Option<(Paragraph, iced::Point)>,
+        /// Bytes of indentation before the block's own text in the paragraph.
+        prefix: usize,
     },
     /// An image.
-    Image(image::Handle),
+    Image {
+        /// Pixels.
+        handle: image::Handle,
+        /// Where a click leads, for an image inside a link.
+        link: Option<Link>,
+    },
     /// A horizontal rule.
     Rule,
 }
@@ -166,6 +173,32 @@ fn font_for(base: Font, italic: bool, bold: bool, monospace: bool) -> Font {
         font.style = Style::Italic;
     }
     font
+}
+
+/// Byte offset of each paragraph line (text between line breaks) in the text.
+pub(crate) fn line_starts(paragraph: &Paragraph) -> Vec<usize> {
+    let mut next = 0;
+    paragraph
+        .buffer()
+        .lines
+        .iter()
+        .map(|line| {
+            let start = next;
+            next += line.text().len() + 1;
+            start
+        })
+        .collect()
+}
+
+/// Horizontal offset of a paragraph inside its item: iced shrinks paragraphs to
+/// their widest line, so centered and right-aligned text is positioned here.
+pub(crate) fn text_offset(paragraph: &Paragraph, width: f32) -> f32 {
+    let slack = (width - paragraph.min_bounds().width).max(0.0);
+    match paragraph.align_x() {
+        text::Alignment::Center => slack / 2.0,
+        text::Alignment::Right => slack,
+        _ => 0.0,
+    }
 }
 
 /// Lays out chapter `index` of `book` into pages of `column` size.
@@ -297,12 +330,7 @@ pub fn layout(book: &Book, index: usize, typography: &Typography, column: Size) 
                     wrapping: text::Wrapping::WordOrGlyph,
                 });
                 let buffer = paragraph.buffer();
-                let mut starts = Vec::with_capacity(buffer.lines.len());
-                let mut acc = 0;
-                for line in &buffer.lines {
-                    starts.push(acc);
-                    acc += line.text().len() + 1;
-                }
+                let starts = line_starts(&paragraph);
                 let mut flow_lines: Vec<Line> = buffer
                     .layout_runs()
                     .map(|run| {
@@ -335,12 +363,13 @@ pub fn layout(book: &Book, index: usize, typography: &Typography, column: Size) 
                             paragraph,
                             links,
                             marker,
+                            prefix: prefix_len,
                         },
                     },
                     *heading,
                 )
             }
-            BlockKind::Image { path, .. } => {
+            BlockKind::Image { path, link, .. } => {
                 let Some(picture) = book.pictures.get(path) else {
                     continue;
                 };
@@ -363,7 +392,10 @@ pub fn layout(book: &Book, index: usize, typography: &Typography, column: Size) 
                             bottom: top + size.height,
                             offset: 0,
                         }],
-                        kind: ItemKind::Image(picture.handle.clone()),
+                        kind: ItemKind::Image {
+                            handle: picture.handle.clone(),
+                            link: link.clone(),
+                        },
                     },
                     false,
                 )

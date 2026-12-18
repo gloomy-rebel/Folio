@@ -6,20 +6,59 @@ use iced::advanced::renderer::{self, Quad};
 use iced::advanced::text::{self, Paragraph as _};
 use iced::advanced::widget::{self, Widget};
 use iced::advanced::{Shell, image, mouse};
-use iced::{Color, Element, Event, Font, Length, Point, Rectangle, Size, Vector};
+use iced::{Color, Element, Event, Font, Length, Point, Rectangle, Size, Vector, keyboard};
 
+use crate::book::Locator;
 use crate::content::Link;
-use crate::layout::{ChapterLayout, ItemKind};
+use crate::layout::{ChapterLayout, ItemKind, text_offset};
 
-/// Horizontal offset of a paragraph inside its item: iced shrinks paragraphs to
-/// their widest line, so centered and right-aligned text is positioned here.
-fn text_offset(paragraph: &Paragraph, width: f32) -> f32 {
-    let slack = (width - paragraph.min_bounds().width).max(0.0);
-    match paragraph.align_x() {
-        text::Alignment::Center => slack / 2.0,
-        text::Alignment::Right => slack,
-        _ => 0.0,
-    }
+/// What the pointer does on a page.
+///
+/// Positions in [`Press`] and [`Pointer::Menu`] are in the coordinates of the
+/// surrounding layout, which inside a scroll view move with the content. `Drag`
+/// positions are always in window coordinates, also when the pointer has left the
+/// page: whoever handles them knows all the pages on screen.
+#[derive(Debug, Clone)]
+pub enum Pointer {
+    /// The left button went down on the page.
+    Press(Press),
+    /// The pointer moved with the button down.
+    Drag(Point),
+    /// The button that was pressed on the page went up, wherever that happened.
+    Release,
+    /// The right button went down on the page.
+    Menu(Press),
+}
+
+/// Where and how a page was pressed.
+#[derive(Debug, Clone)]
+pub struct Press {
+    /// The nearest text position.
+    pub at: Locator,
+    /// The link under the pointer.
+    pub link: Option<Link>,
+    /// Whether the pointer is on the image at `at`.
+    pub image: bool,
+    /// 1 for a click, 2 for a double click, 3 for a triple click.
+    pub clicks: u8,
+    /// Whether Shift is held, to extend the selection.
+    pub extend: bool,
+    /// The pointer.
+    pub position: Point,
+    /// The page's top-left corner.
+    pub origin: Point,
+    /// The visible part of the surrounding layout.
+    pub viewport: Rectangle,
+    /// Index of the page in its chapter (0 for a whole flow).
+    pub page: usize,
+}
+
+/// What the widget remembers between events.
+#[derive(Debug, Default)]
+struct State {
+    pressed: bool,
+    last_click: Option<mouse::Click>,
+    modifiers: keyboard::Modifiers,
 }
 
 /// Draws the part `top..bottom` of a chapter's flow.
@@ -28,7 +67,9 @@ pub struct PageView<'a, Message> {
     top: f32,
     bottom: f32,
     color: Color,
-    on_link: Option<Box<dyn Fn(Link) -> Message + 'a>>,
+    on_pointer: Option<Box<dyn Fn(Pointer) -> Message + 'a>>,
+    selection: Option<(Locator, Locator, Color)>,
+    page: usize,
     height: Length,
 }
 
@@ -49,7 +90,9 @@ pub fn page<Message>(layout: &ChapterLayout, index: usize) -> PageView<'_, Messa
         top: page.map_or(0.0, |p| p.top),
         bottom: page.map_or(0.0, |p| p.bottom),
         color: Color::BLACK,
-        on_link: None,
+        on_pointer: None,
+        selection: None,
+        page: index.min(layout.pages.len().saturating_sub(1)),
         height: Length::Fill,
     }
 }
@@ -61,7 +104,9 @@ pub fn flow<Message>(layout: &ChapterLayout) -> PageView<'_, Message> {
         top: 0.0,
         bottom: layout.height,
         color: Color::BLACK,
-        on_link: None,
+        on_pointer: None,
+        selection: None,
+        page: 0,
         height: Length::Fixed(layout.height.max(1.0)),
     }
 }
@@ -74,11 +119,53 @@ impl<'a, Message> PageView<'a, Message> {
         self
     }
 
-    /// Publishes a message when a link is clicked.
+    /// Publishes a message when the pointer presses, drags or releases.
     #[must_use]
-    pub fn on_link(mut self, f: impl Fn(Link) -> Message + 'a) -> Self {
-        self.on_link = Some(Box::new(f));
+    pub fn on_pointer(mut self, f: impl Fn(Pointer) -> Message + 'a) -> Self {
+        self.on_pointer = Some(Box::new(f));
         self
+    }
+
+    /// Highlights the text between two positions.
+    #[must_use]
+    pub fn selection(mut self, range: Option<(Locator, Locator)>, color: Color) -> Self {
+        self.selection = range.map(|(start, end)| (start, end, color));
+        self
+    }
+
+    /// Whether `point` (relative to the widget) is on an image.
+    fn on_image(&self, point: Point) -> bool {
+        let flow = Point::new(point.x, point.y + self.top);
+        flow.y < self.bottom
+            && self
+                .layout
+                .items
+                .iter()
+                .any(|i| matches!(i.kind, ItemKind::Image { .. }) && i.bounds.contains(flow))
+    }
+
+    fn press(
+        &self,
+        position: Point,
+        bounds: Rectangle,
+        viewport: &Rectangle,
+        state: &State,
+        clicks: u8,
+    ) -> Option<Press> {
+        let point = position - Vector::new(bounds.x, bounds.y);
+        let last = (self.bottom - 0.5).max(self.top);
+        let flow = Point::new(point.x, (point.y + self.top).min(last));
+        Some(Press {
+            at: self.layout.position_at(flow)?,
+            link: self.link_at(point).cloned(),
+            image: self.on_image(point),
+            clicks,
+            extend: state.modifiers.shift(),
+            position,
+            origin: bounds.position(),
+            viewport: *viewport,
+            page: self.page,
+        })
     }
 
     /// The link under or right next to `point` (relative to the widget), if any.
@@ -95,15 +182,18 @@ impl<'a, Message> PageView<'a, Message> {
             return None;
         }
         self.layout.items.iter().find_map(|item| {
-            let ItemKind::Text {
-                paragraph, links, ..
-            } = &item.kind
-            else {
-                return None;
-            };
             if !item.bounds.contains(flow) {
                 return None;
             }
+            let (paragraph, links) = match &item.kind {
+                ItemKind::Text {
+                    paragraph, links, ..
+                } => (paragraph, links),
+                ItemKind::Image { link, .. } => {
+                    return link.as_ref().filter(|link| link.is_followable());
+                }
+                ItemKind::Rule => return None,
+            };
             let x = item.bounds.x + text_offset(paragraph, item.bounds.width);
             let local = Point::new(flow.x - x, flow.y - item.bounds.y);
             let span = paragraph.hit_span(local)?;
@@ -120,6 +210,14 @@ where
     Renderer: text::Renderer<Paragraph = Paragraph, Font = Font>
         + image::Renderer<Handle = image::Handle>,
 {
+    fn tag(&self) -> widget::tree::Tag {
+        widget::tree::Tag::of::<State>()
+    }
+
+    fn state(&self) -> widget::tree::State {
+        widget::tree::State::new(State::default())
+    }
+
     fn size(&self) -> Size<Length> {
         Size::new(Length::Fill, self.height)
     }
@@ -174,6 +272,17 @@ where
                     Color { a: 0.07, ..color },
                 );
             }
+            if let Some((start, end, tint)) = self.selection {
+                for rect in self.layout.highlights(start, end, from, to) {
+                    renderer.fill_quad(
+                        Quad {
+                            bounds: rect + offset,
+                            ..Quad::default()
+                        },
+                        tint,
+                    );
+                }
+            }
             for item in &self.layout.items {
                 if item.bounds.y + item.bounds.height < from || item.bounds.y > to {
                     continue;
@@ -189,7 +298,7 @@ where
                             renderer.fill_paragraph(marker, *position + offset, color, clip);
                         }
                     }
-                    ItemKind::Image(handle) => {
+                    ItemKind::Image { handle, .. } => {
                         renderer.draw_image(image::Image::new(handle.clone()), target, clip);
                     }
                     ItemKind::Rule => renderer.fill_quad(
@@ -206,24 +315,61 @@ where
 
     fn update(
         &mut self,
-        _tree: &mut widget::Tree,
+        tree: &mut widget::Tree,
         event: &Event,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         _renderer: &Renderer,
         _clipboard: &mut dyn iced::advanced::Clipboard,
         shell: &mut Shell<'_, Message>,
-        _viewport: &Rectangle,
+        viewport: &Rectangle,
     ) {
-        let Some(on_link) = &self.on_link else {
+        let Some(on_pointer) = &self.on_pointer else {
             return;
         };
-        if let Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) = event
-            && let Some(position) = cursor.position_in(layout.bounds())
-            && let Some(link) = self.link_at(position)
-        {
-            shell.publish(on_link(link.clone()));
-            shell.capture_event();
+        let state = tree.state.downcast_mut::<State>();
+        let bounds = layout.bounds();
+        match event {
+            Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+                state.modifiers = *modifiers;
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(button)) => {
+                let Some(position) = cursor.position_over(bounds) else {
+                    return;
+                };
+                match button {
+                    mouse::Button::Left => {
+                        let click =
+                            mouse::Click::new(position, mouse::Button::Left, state.last_click);
+                        state.last_click = Some(click);
+                        let clicks = match click.kind() {
+                            mouse::click::Kind::Single => 1,
+                            mouse::click::Kind::Double => 2,
+                            mouse::click::Kind::Triple => 3,
+                        };
+                        if let Some(press) = self.press(position, bounds, viewport, state, clicks) {
+                            state.pressed = true;
+                            shell.publish(on_pointer(Pointer::Press(press)));
+                            shell.capture_event();
+                        }
+                    }
+                    mouse::Button::Right => {
+                        if let Some(press) = self.press(position, bounds, viewport, state, 1) {
+                            shell.publish(on_pointer(Pointer::Menu(press)));
+                            shell.capture_event();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Event::Mouse(mouse::Event::CursorMoved { position }) if state.pressed => {
+                shell.publish(on_pointer(Pointer::Drag(*position)));
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.pressed => {
+                state.pressed = false;
+                shell.publish(on_pointer(Pointer::Release));
+            }
+            _ => {}
         }
     }
 
@@ -236,8 +382,14 @@ where
         _renderer: &Renderer,
     ) -> mouse::Interaction {
         match cursor.position_in(layout.bounds()) {
-            Some(p) if self.on_link.is_some() && self.link_at(p).is_some() => {
-                mouse::Interaction::Pointer
+            Some(p) if self.on_pointer.is_some() => {
+                if self.link_at(p).is_some() {
+                    mouse::Interaction::Pointer
+                } else if self.on_image(p) {
+                    mouse::Interaction::ZoomIn
+                } else {
+                    mouse::Interaction::Text
+                }
             }
             _ => mouse::Interaction::None,
         }

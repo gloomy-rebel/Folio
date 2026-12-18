@@ -156,6 +156,8 @@ pub enum BlockKind {
         path: String,
         /// Alternative text.
         alt: String,
+        /// Where a click leads, for an image inside a link.
+        link: Option<Link>,
     },
     /// A horizontal rule.
     Rule,
@@ -830,6 +832,7 @@ impl Builder<'_> {
         self.emit(BlockKind::Image {
             path,
             alt: alt.to_owned(),
+            link: style.link.clone(),
         });
         self.close_box(style);
     }
@@ -1214,7 +1217,8 @@ mod tests {
             c.blocks[4].kind,
             BlockKind::Image {
                 path: "OEBPS/images/c.jpg".into(),
-                alt: String::new()
+                alt: String::new(),
+                link: None,
             }
         );
         assert!(matches!(&c.blocks[5].kind, BlockKind::Image { alt, .. } if alt == "A"));
