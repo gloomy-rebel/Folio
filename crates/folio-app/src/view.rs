@@ -11,12 +11,30 @@ use folio_aqua::theme::{tokens, ui_font, ui_font_weight, window_background};
 use folio_aqua::tokens::{metrics, text_size};
 use folio_aqua::window::{has_native_traffic_lights, resize_frame, traffic_lights};
 use folio_aqua::{Icon, icon::icon};
-use folio_core::{Book, CollectionId, Kind, LibraryView, Sort};
+use folio_core::export::Format;
+use folio_core::{Book, CollectionId, Goals, Kind, LibraryView, Sort};
 use iced::widget::{Column, Row, column, container, mouse_area, row, scrollable, space, text};
 use iced::{Alignment, Background, Element, Length, Padding, Theme, font};
 
 use crate::app::{COLLECTION_NAME_ID, Folio, Menu, Message, SEARCH_ID, Sheet, translucent};
 use crate::section::Section;
+
+/// A progress ring: a full circle is the goal reached.
+fn ring<'a>(progress: f32, size: f32, dark: bool) -> Element<'a, Message> {
+    const LENGTH: f32 = 2.0 * std::f32::consts::PI * 40.0;
+    let filled = LENGTH * progress.clamp(0.0, 1.0);
+    let cap = if progress > 0.0 { "round" } else { "butt" };
+    let track = if dark { "#5A5A5F" } else { "#D2D2D7" };
+    let document = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none" stroke-width="11"><circle cx="50" cy="50" r="40" stroke="{track}"/><circle cx="50" cy="50" r="40" stroke="#3B82F6" stroke-linecap="{cap}" stroke-dasharray="{filled} {LENGTH}" transform="rotate(-90 50 50)"/></svg>"##
+    );
+    iced::widget::svg(iced::widget::svg::Handle::from_memory(
+        document.into_bytes(),
+    ))
+    .width(size)
+    .height(size)
+    .into()
+}
 
 /// Width of sheets.
 const SHEET_WIDTH: f32 = 440.0;
@@ -303,6 +321,9 @@ impl Folio {
     fn home(&self) -> Element<'_, Message> {
         let recent = &self.books[..self.books.len().min(12)];
         let mut shelves = Column::new().spacing(4);
+        if self.settings.goals.show {
+            shelves = shelves.push(self.goals_card());
+        }
         if !self.continue_reading.is_empty() {
             shelves = shelves
                 .push(container(heading("Continue Reading", text_size::TITLE)).padding([0, 24]))
@@ -312,6 +333,132 @@ impl Folio {
             .push(container(heading("Recently Added", text_size::TITLE)).padding([0, 24]))
             .push(self.shelf(recent));
         scrollable(shelves).height(Length::Fill).into()
+    }
+
+    /// Today's reading time, streaks and books finished this year.
+    fn goals_card(&self) -> Element<'_, Message> {
+        let goals = &self.settings.goals;
+        let stats = self.stats;
+        let minutes = stats.today_seconds / 60;
+        #[allow(clippy::cast_precision_loss)]
+        let today = stats.today_seconds as f32 / (goals.daily_minutes.max(1) * 60) as f32;
+        #[allow(clippy::cast_precision_loss)]
+        let year = stats.finished_this_year as f32 / goals.yearly_books.max(1) as f32;
+        let days = |n: u32| match n {
+            1 => "1 day".to_owned(),
+            n => format!("{n} days"),
+        };
+        let streak = match (stats.streak, stats.longest_streak) {
+            (0, _) => "Read today to start a streak".to_owned(),
+            (now, longest) if now < longest => {
+                format!("{} in a row · longest {}", days(now), days(longest))
+            }
+            (now, _) => format!("{} in a row", days(now)),
+        };
+        let card = row![
+            ring(today, 64.0, self.is_dark()),
+            column![
+                secondary("Today's Reading"),
+                heading(
+                    format!("{minutes} of {} min", goals.daily_minutes),
+                    text_size::TITLE
+                ),
+                secondary(streak),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            ring(year, 64.0, self.is_dark()),
+            column![
+                secondary("Books This Year"),
+                heading(
+                    format!("{} of {}", stats.finished_this_year, goals.yearly_books),
+                    text_size::TITLE
+                ),
+                secondary(if year >= 1.0 {
+                    "Goal reached"
+                } else {
+                    "finished"
+                }),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            push_button("Goals…", Some(Message::OpenGoals)),
+        ]
+        .spacing(16)
+        .align_y(Alignment::Center);
+        container(
+            container(card)
+                .padding([14, 18])
+                .style(|theme: &Theme| container::Style {
+                    background: Some(Background::Color(tokens(theme).recessed)),
+                    border: iced::Border::default().rounded(12.0),
+                    ..container::Style::default()
+                }),
+        )
+        .padding(Padding {
+            top: 4.0,
+            bottom: 14.0,
+            left: 24.0,
+            right: 24.0,
+        })
+        .into()
+    }
+
+    fn goals_sheet(&self) -> Element<'_, Message> {
+        let goals = &self.settings.goals;
+        let stepper = |label,
+                       value: u32,
+                       unit: String,
+                       step: u32,
+                       range: std::ops::RangeInclusive<u32>,
+                       set: fn(u32) -> Message| {
+            let less = (value > *range.start())
+                .then(|| set(value.saturating_sub(step).max(*range.start())));
+            let more = (value < *range.end()).then(|| set((value + step).min(*range.end())));
+            row![
+                body(label).width(Length::Fill),
+                push_button("−", less),
+                container(body(format!("{value} {unit}"))).center_x(90),
+                push_button("+", more),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+        };
+        column![
+            heading("Reading Goals", text_size::TITLE),
+            stepper(
+                "Read every day",
+                goals.daily_minutes,
+                "min".into(),
+                5,
+                Goals::MINUTES,
+                Message::SetDailyMinutes
+            ),
+            stepper(
+                "Finish this year",
+                goals.yearly_books,
+                if goals.yearly_books == 1 {
+                    "book"
+                } else {
+                    "books"
+                }
+                .into(),
+                1,
+                Goals::BOOKS,
+                Message::SetYearlyBooks
+            ),
+            secondary(
+                "Time counts while a book is in front and in use. A day counts towards \
+                 your streak from one minute of reading."
+            ),
+            check("Show goals on Home", goals.show, Message::SetShowGoals),
+            row![
+                space().width(Length::Fill),
+                accent_button("Done", Some(Message::Dismiss))
+            ],
+        ]
+        .spacing(16)
+        .into()
     }
 
     fn grid<'a>(&'a self, books: &'a [Book]) -> Element<'a, Message> {
@@ -324,7 +471,8 @@ impl Folio {
             let progress = if book.is_finished() {
                 Some(1.0)
             } else {
-                book.progress
+                // Read to the end but marked unread: not finished.
+                book.progress.map(|p| p.min(0.99))
             };
             mouse_area(book_tile(
                 cover(
@@ -430,9 +578,11 @@ impl Folio {
                 book,
                 collections,
                 confirm_remove,
-            } => self.info_sheet(book, collections, *confirm_remove),
+                notes,
+            } => self.info_sheet(book, collections, confirm_remove.then_some(*notes)),
             Sheet::Collection { id, name } => self.collection_sheet(*id, name),
             Sheet::Settings => self.settings_sheet(),
+            Sheet::Goals => self.goals_sheet(),
         };
         container(content).width(SHEET_WIDTH).into()
     }
@@ -441,7 +591,7 @@ impl Folio {
         &'a self,
         book: &'a Book,
         in_collections: &'a std::collections::HashSet<CollectionId>,
-        confirm_remove: bool,
+        removing: Option<usize>,
     ) -> Element<'a, Message> {
         let mut facts = column![
             heading(book.title.as_str(), text_size::TITLE),
@@ -476,7 +626,7 @@ impl Folio {
             ));
         }
 
-        let footer: Element<'a, Message> = if confirm_remove {
+        let footer: Element<'a, Message> = if let Some(notes) = removing {
             let consequence = if book.managed {
                 "Its copy in the Folio library folder will be deleted."
             } else {
@@ -485,7 +635,20 @@ impl Folio {
             column![
                 body(format!("Remove “{}” from your library?", book.title)),
                 secondary(consequence),
+                (notes > 0).then(|| {
+                    secondary(format!(
+                        "Its {} will be deleted too.",
+                        match notes {
+                            1 => "highlight, note or bookmark".to_owned(),
+                            n => format!("{n} highlights, notes and bookmarks"),
+                        }
+                    ))
+                }),
                 row![
+                    (notes > 0).then(|| push_button(
+                        "Export Notes…",
+                        Some(Message::ExportNotes(book.id, Format::Markdown))
+                    )),
                     space().width(Length::Fill),
                     push_button("Cancel", Some(Message::RequestRemove(false))),
                     destructive_button("Remove", Some(Message::ConfirmRemove)),
@@ -610,6 +773,15 @@ impl Folio {
                 secondary("Books saved to this folder are added to your library automatically."),
             ]
             .spacing(6),
+            column![
+                switch(
+                    "Show reading goals on Home",
+                    self.settings.goals.show,
+                    Message::SetShowGoals
+                ),
+                secondary("Reading time is measured and kept on this computer only."),
+            ]
+            .spacing(4),
             column![
                 heading("Library Location", text_size::BODY),
                 secondary(self.paths.data_dir.display().to_string()),

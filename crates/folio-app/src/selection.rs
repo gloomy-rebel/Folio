@@ -135,6 +135,11 @@ impl Drag {
         selection.focus = self.unit.range(book, at);
     }
 
+    /// Whether this is a plain click so far: not a drag, double click or Shift-click.
+    pub fn is_click(&self) -> bool {
+        !self.moved && self.press.clicks == 1 && !self.press.extend
+    }
+
     /// What to do on release, if it was a click.
     pub fn click(self) -> Option<Click> {
         self.click.filter(|_| !self.moved)

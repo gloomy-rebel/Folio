@@ -3,18 +3,21 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use folio_aqua::window::{TrafficLight, has_native_traffic_lights};
+use folio_core::export::{self, Format};
 use folio_core::import::{self, ImportReport};
 use folio_core::{
-    AppPaths, Book, BookId, Collection, CollectionId, Kind, Library, LibraryView, Settings, Sort,
+    AppPaths, Book, BookId, Collection, CollectionId, Kind, Library, LibraryView, ReadingStats,
+    Settings, Sort,
 };
 use iced::futures::channel::oneshot;
 use iced::theme::Mode;
 use iced::{Subscription, Task, Theme, keyboard, system, window};
 
-use crate::reader::{self, Reader};
+use crate::clock::{self, Clock};
+use crate::reader::{self, Edit, Reader};
 use crate::section::Section;
 use crate::watch;
 
@@ -47,6 +50,8 @@ pub enum Sheet {
         book: Box<Book>,
         collections: HashSet<CollectionId>,
         confirm_remove: bool,
+        /// Highlights, notes and bookmarks in the book.
+        notes: usize,
     },
     /// Create (`id: None`) or edit a collection.
     Collection {
@@ -55,6 +60,8 @@ pub enum Sheet {
     },
     /// Library settings.
     Settings,
+    /// Reading goals.
+    Goals,
 }
 
 /// Application state.
@@ -69,6 +76,9 @@ pub struct Folio {
     pub(crate) books: Vec<Book>,
     /// Opened, unfinished books for Home.
     pub(crate) continue_reading: Vec<Book>,
+    /// Reading time, streaks and finished books for Home.
+    pub(crate) stats: ReadingStats,
+    clock: Clock,
     /// Pixel sizes of cover thumbnails, so covers keep their proportions.
     pub(crate) cover_sizes: std::collections::HashMap<std::path::PathBuf, (u32, u32)>,
     pub(crate) collections: Vec<Collection>,
@@ -97,6 +107,8 @@ pub enum Message {
     WindowResized(window::Id, iced::Size),
     WindowClosed(window::Id),
     Key(keyboard::Event),
+    /// Escape was pressed in a text field, which keeps the key to itself.
+    EscapeInField,
     DragWindow,
     ToggleMaximize,
     TrafficLight(TrafficLight),
@@ -124,6 +136,16 @@ pub enum Message {
     // Reading
     OpenBook(BookId),
     Reader(window::Id, reader::Message),
+    /// Time to record reading time.
+    ReadingTick,
+    ExportNotes(BookId, Format),
+    /// Notes were exported, or why not; `None` when cancelled.
+    NotesExported(Option<Result<usize, String>>),
+    // Goals
+    OpenGoals,
+    SetShowGoals(bool),
+    SetDailyMinutes(u32),
+    SetYearlyBooks(u32),
     // Book info
     ShowInfo(BookId),
     SetWantToRead(bool),
@@ -216,6 +238,8 @@ impl Folio {
             search: String::new(),
             books: Vec::new(),
             continue_reading: Vec::new(),
+            stats: ReadingStats::default(),
+            clock: Clock::default(),
             cover_sizes: std::collections::HashMap::new(),
             collections: Vec::new(),
             menu: None,
@@ -299,6 +323,7 @@ impl Folio {
         } else {
             Vec::new()
         };
+        self.reload_stats();
         for path in self
             .books
             .iter()
@@ -317,6 +342,30 @@ impl Folio {
         {
             self.section = Section::All;
             self.reload();
+        }
+    }
+
+    fn reload_stats(&mut self) {
+        if self.section == Section::Home
+            && let Ok(library) = &self.library
+        {
+            match library.reading_stats(time::OffsetDateTime::now_utc()) {
+                Ok(stats) => self.stats = stats,
+                Err(e) => tracing::error!(error = %e, "reading statistics failed"),
+            }
+        }
+    }
+
+    /// Stores time read in the reader window in front.
+    fn record_reading(&mut self, seconds: u32) {
+        if seconds > 0
+            && let Some(reader) = self.focused.and_then(|id| self.readers.get(&id))
+            && let Ok(library) = &self.library
+        {
+            let now = time::OffsetDateTime::now_utc();
+            if let Err(e) = library.add_reading(reader.book.id, now, seconds) {
+                tracing::warn!(error = %e, "could not record reading time");
+            }
         }
     }
 
@@ -420,8 +469,16 @@ impl Folio {
         match message {
             Message::AppearanceChanged(mode) => self.appearance = mode,
             Message::WindowFocusChanged(id, focused) => {
+                if focused != (self.focused == Some(id)) {
+                    let seconds = self.clock.stop(Instant::now());
+                    self.record_reading(seconds);
+                    self.reload_stats();
+                }
                 if focused {
                     self.focused = Some(id);
+                    if self.readers.contains_key(&id) {
+                        self.clock.start(Instant::now());
+                    }
                 } else if self.focused == Some(id) {
                     self.focused = None;
                 }
@@ -438,6 +495,11 @@ impl Folio {
                 if Some(id) == self.main_window {
                     self.main_window = None;
                 }
+                if self.focused == Some(id) {
+                    let seconds = self.clock.stop(Instant::now());
+                    self.record_reading(seconds);
+                    self.focused = None;
+                }
                 if let Some(reader) = self.readers.remove(&id) {
                     self.save_position(&reader);
                     self.reload();
@@ -447,6 +509,7 @@ impl Folio {
                 }
             }
             Message::Key(event) => {
+                self.clock.activity(Instant::now());
                 if let Some(id) = self.focused
                     && let Some(reader) = self.readers.get(&id)
                 {
@@ -455,6 +518,13 @@ impl Folio {
                     }
                 } else if let Some(message) = shortcut(event) {
                     return self.update(message);
+                }
+            }
+            Message::EscapeInField => {
+                if let Some(id) = self.focused
+                    && let Some(message) = self.readers.get(&id).and_then(Reader::escape_typing)
+                {
+                    return self.reader_update(id, message);
                 }
             }
             Message::DragWindow => return self.main(window::drag),
@@ -586,6 +656,7 @@ impl Folio {
                         collections: library.collections_of(id).unwrap_or_default(),
                         book: Box::new(book),
                         confirm_remove: false,
+                        notes: library.annotations(id).map_or(0, |a| a.len()),
                     });
                 }
             }
@@ -677,6 +748,41 @@ impl Folio {
                 self.sheet = None;
             }
 
+            Message::ReadingTick => {
+                let seconds = self.clock.take(Instant::now());
+                self.record_reading(seconds);
+                self.reload_stats();
+            }
+            Message::ExportNotes(id, format) => return self.export_notes(id, format),
+            Message::NotesExported(result) => match result {
+                Some(Ok(1)) => return self.show_toast("Exported 1 note.".into()),
+                Some(Ok(n)) => return self.show_toast(format!("Exported {n} notes.")),
+                Some(Err(error)) => {
+                    return Task::future(
+                        rfd::AsyncMessageDialog::new()
+                            .set_level(rfd::MessageLevel::Error)
+                            .set_title("Your notes could not be exported")
+                            .set_description(error)
+                            .show(),
+                    )
+                    .discard();
+                }
+                None => {}
+            },
+            Message::OpenGoals => self.sheet = Some(Sheet::Goals),
+            Message::SetShowGoals(show) => {
+                self.settings.goals.show = show;
+                self.save_settings();
+            }
+            Message::SetDailyMinutes(minutes) => {
+                self.settings.goals.daily_minutes = minutes;
+                self.save_settings();
+            }
+            Message::SetYearlyBooks(books) => {
+                self.settings.goals.yearly_books = books;
+                self.save_settings();
+            }
+
             Message::OpenSettings => {
                 self.menu = None;
                 self.sheet = Some(Sheet::Settings);
@@ -723,7 +829,24 @@ impl Folio {
                 _ => None,
             }),
             keyboard::listen().map(Message::Key),
+            iced::event::listen_with(|event, status, _| {
+                let escape = matches!(
+                    event,
+                    iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                        key: keyboard::Key::Named(keyboard::key::Named::Escape),
+                        ..
+                    })
+                );
+                (escape && status == iced::event::Status::Captured)
+                    .then_some(Message::EscapeInField)
+            }),
         ];
+        if self
+            .focused
+            .is_some_and(|id| self.readers.contains_key(&id))
+        {
+            subscriptions.push(iced::time::every(clock::TICK).map(|_| Message::ReadingTick));
+        }
         if let Some(folder) = &self.settings.watch_folder {
             subscriptions.push(watch::files(folder.clone()).map(Message::WatchedFiles));
         }
@@ -758,7 +881,11 @@ impl Folio {
         if let Err(e) = library.mark_opened(id) {
             tracing::warn!(error = %e, "could not record opening");
         }
-        let reader = Reader::new(book);
+        let annotations = library.annotations(id).unwrap_or_else(|e| {
+            tracing::error!(error = %e, "could not read annotations");
+            Vec::new()
+        });
+        let reader = Reader::new(book).with_annotations(annotations);
         let load = reader.load();
         let (window, open) = window::open(reader::window_settings());
         self.readers.insert(window, reader);
@@ -767,6 +894,44 @@ impl Folio {
             open.discard(),
             load.map(move |m| Message::Reader(window, m)),
         ])
+    }
+
+    /// Asks for a file and writes a book's annotations to it, in reading order.
+    fn export_notes(&self, id: BookId, format: Format) -> Task<Message> {
+        let Ok(library) = &self.library else {
+            return Task::none();
+        };
+        let (Ok(Some(book)), Ok(annotations)) = (library.book(id), library.annotations(id)) else {
+            return Task::none();
+        };
+        let (kind, extension) = match format {
+            Format::Markdown => ("Markdown", "md"),
+            Format::Json => ("JSON", "json"),
+        };
+        let name: String = book
+            .title
+            .chars()
+            .map(|c| if "/\\:*?\"<>|".contains(c) { '-' } else { c })
+            .collect();
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_title("Export Notes")
+            .set_file_name(format!("{name} – Notes.{extension}"))
+            .add_filter(kind, &[extension])
+            .save_file();
+        Task::perform(
+            async move {
+                let file = dialog.await?.path().to_path_buf();
+                let write = move || {
+                    let doc = folio_layout::Book::open(&book.path).map_err(|e| e.to_string())?;
+                    let entries = reader::notes::in_reading_order(&doc, &annotations);
+                    std::fs::write(&file, export::export(&book, &entries, format))
+                        .map_err(|e| e.to_string())?;
+                    Ok(entries.len())
+                };
+                Some(blocking(write).await)
+            },
+            Message::NotesExported,
+        )
     }
 
     /// Focuses the library window, reopening it if it was closed.
@@ -798,7 +963,36 @@ impl Folio {
         let Some(reader) = self.readers.get_mut(&id) else {
             return Task::none();
         };
+        // Background work is not a sign of anybody reading.
+        if !matches!(
+            message,
+            reader::Message::Loaded(_)
+                | reader::Message::Laid(..)
+                | reader::Message::RestoreScroll
+                | reader::Message::SearchFound(..)
+        ) && self.focused == Some(id)
+        {
+            self.clock.activity(Instant::now());
+        }
+        let book = reader.book.id;
         let outcome = reader.update(message, &mut self.settings.reader);
+        if let Ok(library) = &self.library {
+            for edit in outcome.edits {
+                let stored = match &edit {
+                    Edit::Save(annotation) => library.save_annotation(book, annotation),
+                    Edit::Delete(id) => library.delete_annotation(*id),
+                };
+                if let Err(e) = stored {
+                    tracing::error!(error = %e, "could not store an annotation");
+                }
+            }
+            if outcome.finished {
+                if let Err(e) = library.set_finished(book, true) {
+                    tracing::error!(error = %e, "could not mark the book finished");
+                }
+                self.reload();
+            }
+        }
         let mut tasks = Vec::new();
         if let Some(task) = outcome.task {
             tasks.push(task.map(move |m| Message::Reader(id, m)));
@@ -830,6 +1024,7 @@ impl Folio {
                 reader::Message::TrafficLight(TrafficLight::Minimize) => window::minimize(id, true),
                 reader::Message::ResizeWindow(direction) => window::drag_resize(id, direction),
                 reader::Message::ShowLibrary => self.show_library(),
+                reader::Message::ExportNotes(format) => self.export_notes(book, format),
                 reader::Message::ToggleFullscreen => window::mode(id).then(move |mode| {
                     window::set_mode(
                         id,
@@ -981,6 +1176,19 @@ mod tests {
         let (reopened, _) = Folio::with_paths(paths);
         assert_eq!(reopened.settings.sort, Sort::Author);
         assert_eq!(reopened.settings.view, LibraryView::List);
+    }
+
+    #[test]
+    fn goals_are_persisted() {
+        let (_dir, mut app) = app();
+        let _ = app.update(Message::SetDailyMinutes(45));
+        let _ = app.update(Message::SetYearlyBooks(30));
+        let _ = app.update(Message::SetShowGoals(false));
+        let saved = Settings::load(&app.paths.settings_file()).unwrap().goals;
+        assert_eq!(
+            (saved.daily_minutes, saved.yearly_books, saved.show),
+            (45, 30, false)
+        );
     }
 
     #[test]

@@ -1,5 +1,7 @@
 //! Reader windows: one open EPUB each, paged or scrolling.
 
+pub mod notes;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -7,13 +9,13 @@ use std::time::Duration;
 use folio_aqua::controls::{borderless_button_style, switch};
 use folio_aqua::icon::{Icon, icon};
 use folio_aqua::image_view::image_viewer;
-use folio_aqua::overlay::{menu_item, popover};
+use folio_aqua::overlay::popover;
 use folio_aqua::theme::{tokens, ui_font, ui_font_weight};
 use folio_aqua::tokens::text_size;
 use folio_aqua::window::{TrafficLight, has_native_traffic_lights, resize_frame, traffic_lights};
-use folio_core::{Book, ReaderSettings, ReaderTheme, ReadingMode};
+use folio_core::{Annotation, AnnotationId, Book, ReaderSettings, ReaderTheme, ReadingMode};
 use folio_layout::content::{BlockKind, Link};
-use folio_layout::widget::{PageView, Pointer, Press, flow, page};
+use folio_layout::widget::{Pointer, Press, flow, page};
 use folio_layout::{ChapterLayout, Locator, Typography};
 use iced::futures::channel::mpsc;
 use iced::widget::{
@@ -26,6 +28,7 @@ use iced::{
 
 use crate::fonts;
 use crate::selection::{Click, Drag, Selection};
+use notes::{Notes, NotesMessage};
 
 /// Height of the reader toolbar.
 const TOOLBAR: f32 = 52.0;
@@ -54,8 +57,6 @@ const JUMP_MARGIN: f32 = 16.0;
 
 /// Pause between steps while a drag past the edge scrolls the view.
 const DRAG_SCROLL_STEP: Duration = Duration::from_millis(30);
-/// Width of the context menu's entries.
-const MENU_WIDTH: f32 = 170.0;
 /// Highlight of selected text: a tint that stays readable on every theme.
 const SELECTION: Color = Color::from_rgba(0.18, 0.48, 0.96, 0.32);
 
@@ -149,6 +150,8 @@ pub enum Panel {
     Contents,
     /// Themes and typography.
     Appearance,
+    /// Search in the book.
+    Search,
 }
 
 /// Loading state of the book's content.
@@ -185,9 +188,10 @@ pub enum Message {
     DragScroll,
     Copy,
     SelectSection,
-    /// Closes the context menu.
-    CloseMenu,
     ClearSelection,
+    /// Highlights, notes, bookmarks and search.
+    Notes(NotesMessage),
+    SearchFound(u64, Arc<Vec<folio_layout::search::Match>>),
     CloseImage,
     TogglePanel(Panel),
     ClosePanel,
@@ -215,6 +219,14 @@ pub enum Message {
     Close,
     ToggleFullscreen,
     ShowLibrary,
+    ExportNotes(folio_core::export::Format),
+}
+
+/// A change to the book's annotations, to be stored.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Edit {
+    Save(Box<Annotation>),
+    Delete(AnnotationId),
 }
 
 /// What the application must do after a reader update.
@@ -228,6 +240,10 @@ pub struct Outcome {
     pub settings_changed: bool,
     /// A window action for this reader's window.
     pub window: Option<Message>,
+    /// The end of the book was just reached.
+    pub finished: bool,
+    /// Annotation changes to store, in order.
+    pub edits: Vec<Edit>,
 }
 
 impl Outcome {
@@ -267,8 +283,9 @@ pub struct Reader {
     scroll_offset: f32,
     selection: Option<Selection>,
     drag: Option<Drag>,
-    /// Where the context menu is open.
-    menu: Option<Point>,
+    notes: Notes,
+    /// The end was reached, now or when the book was last read.
+    reached_end: bool,
     /// The image shown enlarged, and its size in pixels.
     image: Option<(iced::widget::image::Handle, Size)>,
 }
@@ -281,8 +298,10 @@ impl Reader {
             .as_deref()
             .and_then(|l| l.parse().ok())
             .unwrap_or_default();
+        let reached_end = book.is_finished() || book.progress.is_some_and(|p| p >= 1.0);
         Self {
             book,
+            reached_end,
             document: Document::Loading,
             location,
             layouts: Vec::new(),
@@ -297,9 +316,16 @@ impl Reader {
             scroll_offset: 0.0,
             selection: None,
             drag: None,
-            menu: None,
+            notes: Notes::default(),
             image: None,
         }
+    }
+
+    /// The same reader with the book's stored annotations.
+    #[must_use]
+    pub fn with_annotations(mut self, annotations: Vec<Annotation>) -> Self {
+        self.notes = Notes::new(annotations);
+        self
     }
 
     /// Parses the book in the background.
@@ -335,7 +361,28 @@ impl Reader {
         {
             return 1.0;
         }
+        if settings.mode == ReadingMode::Scroll && self.scrolled_to_end(settings) {
+            return 1.0;
+        }
         doc.progress(self.location)
+    }
+
+    /// Whether the end of the last section is on screen in scrolling view.
+    fn scrolled_to_end(&self, settings: &ReaderSettings) -> bool {
+        let last = self.layouts.len().saturating_sub(1);
+        let Some(Some(layout)) = self.layouts.last() else {
+            return false;
+        };
+        let top = if self.continuous(settings) {
+            self.section_tops()[last]
+        } else {
+            SCROLL_TOP
+        };
+        let visible = self.size.height - TOOLBAR - FOOTER;
+        self.location.chapter == last
+            && !self.scroll_pending
+            && self.scroll_offset > 0.0
+            && self.scroll_offset + visible >= top + layout.height
     }
 
     fn typography(settings: &ReaderSettings) -> Typography {
@@ -714,6 +761,7 @@ impl Reader {
         match pointer {
             Pointer::Press(press) => {
                 let from = self.window_position(&press, settings);
+                self.notes.bar = None;
                 let (drag, selection) = Drag::start(press, from, &doc, self.selection);
                 self.drag = Some(drag);
                 self.selection = Some(selection);
@@ -726,27 +774,27 @@ impl Reader {
                     return Some(Task::done(Message::DragScroll));
                 }
             }
-            Pointer::Release => match self.drag.take()?.click()? {
-                Click::Follow(link) => return self.follow(&link, settings),
-                Click::ZoomImage(at) => {
-                    let block = doc.chapters.get(at.chapter)?.content.blocks.get(at.block)?;
-                    if let BlockKind::Image { path, .. } = &block.kind {
-                        let picture = doc.pictures.get(path)?;
-                        #[allow(clippy::cast_precision_loss)]
-                        let size = Size::new(picture.width as f32, picture.height as f32);
-                        self.image = Some((picture.handle.clone(), size));
+            Pointer::Release => {
+                let drag = self.drag.take()?;
+                let (pointer, position) = (drag.pointer, drag.press.at);
+                let clicked = drag.is_click().then_some(position);
+                match drag.click() {
+                    Some(Click::Follow(link)) => return self.follow(&link, settings),
+                    Some(Click::ZoomImage(at)) => {
+                        let block = doc.chapters.get(at.chapter)?.content.blocks.get(at.block)?;
+                        if let BlockKind::Image { path, .. } = &block.kind {
+                            let picture = doc.pictures.get(path)?;
+                            #[allow(clippy::cast_precision_loss)]
+                            let size = Size::new(picture.width as f32, picture.height as f32);
+                            self.image = Some((picture.handle.clone(), size));
+                        }
                     }
+                    None => self.open_bar(pointer, clicked),
                 }
-            },
+            }
             Pointer::Menu(press) => {
                 let position = self.window_position(&press, settings);
-                // Like everywhere on the Mac: outside the selection, a right-click
-                // selects the word it is on.
-                if !self.selection.is_some_and(|s| s.contains(press.at)) {
-                    let (start, end) = doc.word_range(press.at);
-                    self.selection = Some(Selection::new(start, end));
-                }
-                self.menu = Some(position);
+                self.open_menu(position, press.at);
             }
         }
         None
@@ -768,17 +816,6 @@ impl Reader {
         let (start, end) = self.selection?.range()?;
         let text = self.document()?.text_between(start, end);
         (!text.is_empty()).then_some(text)
-    }
-
-    /// Makes a page selectable and shows the selection on it.
-    fn interactive<'a>(
-        &self,
-        view: PageView<'a, Message>,
-        colors: Palette,
-    ) -> PageView<'a, Message> {
-        view.color(colors.text)
-            .on_pointer(Message::Pointer)
-            .selection(self.selection.and_then(|s| s.range()), SELECTION)
     }
 
     /// Restores the scroll position after the next frame, once the scroll view
@@ -809,6 +846,10 @@ impl Reader {
                 if self.location.chapter >= count {
                     self.location = Locator::default();
                 }
+                let moved = self.notes.place(&doc);
+                outcome
+                    .edits
+                    .extend(moved.into_iter().map(|a| Edit::Save(Box::new(a))));
                 self.document = Document::Ready(doc);
                 outcome.task = Some(self.relayout(settings));
             }
@@ -884,11 +925,11 @@ impl Reader {
                 }
             }
             Message::Copy => {
-                self.menu = None;
-                outcome.task = self.selected_text().map(iced::clipboard::write);
+                outcome.task = self.text_to_copy().map(iced::clipboard::write);
+                self.notes.bar = None;
             }
             Message::SelectSection => {
-                self.menu = None;
+                self.notes.bar = None;
                 let chapter = self.location.chapter;
                 if let Some(blocks) = self
                     .document()
@@ -904,10 +945,12 @@ impl Reader {
                     self.selection = Some(Selection::new(Locator::chapter(chapter), end));
                 }
             }
-            Message::CloseMenu => self.menu = None,
+            Message::Notes(message) => self.update_notes(message, settings, &mut outcome),
+            Message::SearchFound(ticket, found) => self.search_found(ticket, found),
             Message::ClearSelection => self.selection = None,
             Message::CloseImage => self.image = None,
             Message::TogglePanel(panel) => {
+                self.notes.bar = None;
                 self.panel = (self.panel != Some(panel)).then_some(panel);
             }
             Message::ClosePanel => self.panel = None,
@@ -998,7 +1041,8 @@ impl Reader {
             | Message::ResizeWindow(_)
             | Message::Close
             | Message::ToggleFullscreen
-            | Message::ShowLibrary => outcome.window = Some(message),
+            | Message::ShowLibrary
+            | Message::ExportNotes(_) => outcome.window = Some(message),
         }
         if outcome.settings_changed {
             let relayout = self.relayout(settings);
@@ -1008,6 +1052,18 @@ impl Reader {
             });
         }
         outcome.moved = self.location != before;
+        if outcome.moved {
+            self.notes.bar = None;
+        }
+        // The last page finishes the book: once, so that it can be marked unread
+        // again, and anew when the book is read again.
+        let progress = self.progress(settings);
+        if progress >= 1.0 && !self.reached_end {
+            self.reached_end = true;
+            outcome.finished = true;
+        } else if outcome.moved && progress < 0.95 {
+            self.reached_end = false;
+        }
         outcome
     }
 
@@ -1022,6 +1078,22 @@ impl Reader {
         let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
             return None;
         };
+        // Typing in a text field leaves only a few keys for the reader.
+        if let Some(editing) = self.typing() {
+            return match key.as_ref() {
+                keyboard::Key::Named(Named::Escape) if editing => {
+                    Some(Message::Notes(NotesMessage::SaveNote))
+                }
+                keyboard::Key::Named(Named::Escape) => Some(Message::ClosePanel),
+                keyboard::Key::Character("g" | "G") if modifiers.command() && !editing => {
+                    Some(Message::Notes(NotesMessage::Find(!modifiers.shift())))
+                }
+                keyboard::Key::Character("w") if modifiers.command() && !editing => {
+                    Some(Message::Close)
+                }
+                _ => None,
+            };
+        }
         let paged = settings.mode == ReadingMode::Paged;
         // A screenful, less a couple of lines so the reader keeps their place.
         let line = settings.font_size * settings.line_spacing;
@@ -1041,12 +1113,14 @@ impl Reader {
             keyboard::Key::Named(Named::ArrowRight) if !paged => Some(Message::Next),
             keyboard::Key::Named(Named::ArrowLeft) if !paged => Some(Message::Previous),
             keyboard::Key::Named(Named::Escape) => {
-                if self.menu.is_some() {
-                    Some(Message::CloseMenu)
+                if self.notes.bar.is_some() {
+                    Some(Message::Notes(NotesMessage::CloseBar))
                 } else if self.panel.is_some() {
                     Some(Message::ClosePanel)
                 } else if self.selection.is_some_and(|s| s.range().is_some()) {
                     Some(Message::ClearSelection)
+                } else if self.has_search() {
+                    Some(Message::Notes(NotesMessage::ClearSearch))
                 } else {
                     None
                 }
@@ -1070,6 +1144,18 @@ impl Reader {
             keyboard::Key::Character("-") if modifiers.command() => Some(Message::Smaller),
             keyboard::Key::Character("t" | "†") if modifiers.command() && modifiers.alt() => {
                 Some(Message::TogglePanel(Panel::Contents))
+            }
+            keyboard::Key::Character("f") if modifiers.command() => {
+                Some(Message::Notes(NotesMessage::OpenSearch))
+            }
+            keyboard::Key::Character("g" | "G") if modifiers.command() => {
+                Some(Message::Notes(NotesMessage::Find(!modifiers.shift())))
+            }
+            keyboard::Key::Character("d") if modifiers.command() => {
+                Some(Message::Notes(NotesMessage::ToggleBookmark))
+            }
+            keyboard::Key::Character("z") if modifiers.command() => {
+                Some(Message::Notes(NotesMessage::Undo))
             }
             keyboard::Key::Character("c") if modifiers.command() => Some(Message::Copy),
             keyboard::Key::Character("a") if modifiers.command() => Some(Message::SelectSection),
@@ -1102,7 +1188,7 @@ impl Reader {
         };
 
         let mut screen: Element<'a, Message> = container(column![
-            self.toolbar(colors),
+            self.toolbar(settings, colors),
             body,
             self.footer(settings, colors),
         ])
@@ -1120,11 +1206,12 @@ impl Reader {
             .panel
             .zip(self.document())
             .map(|(panel, doc)| match panel {
-                Panel::Contents => self.contents_panel(doc),
+                Panel::Contents => self.side_panel(doc),
+                Panel::Search => self.search_panel(doc, colors),
                 Panel::Appearance => appearance_panel(settings, dark_mode),
             });
         let (align, offset) = match self.panel {
-            Some(Panel::Appearance) => (
+            Some(Panel::Appearance | Panel::Search) => (
                 Alignment::End,
                 Padding {
                     top: 44.0,
@@ -1146,7 +1233,7 @@ impl Reader {
             ),
         };
         screen = popover(screen, panel, align, offset, Message::ClosePanel);
-        screen = self.context_menu(screen);
+        screen = self.note_layers(screen);
         screen = image_viewer(screen, self.image.clone(), Message::CloseImage);
 
         if has_native_traffic_lights() {
@@ -1156,27 +1243,7 @@ impl Reader {
         }
     }
 
-    /// The right-click menu, kept inside the window.
-    fn context_menu<'a>(&self, screen: Element<'a, Message>) -> Element<'a, Message> {
-        let at = self.menu.unwrap_or(Point::ORIGIN);
-        let menu = self.menu.map(|_| {
-            let copy = self.selected_text().map(|_| Message::Copy);
-            column![
-                menu_item("Copy", false, copy),
-                menu_item("Select Section", false, Some(Message::SelectSection)),
-            ]
-            .width(MENU_WIDTH)
-            .into()
-        });
-        let offset = Padding {
-            top: at.y.min(self.size.height - 100.0).max(0.0),
-            left: at.x.min(self.size.width - MENU_WIDTH - 40.0).max(0.0),
-            ..Padding::ZERO
-        };
-        popover(screen, menu, Alignment::Start, offset, Message::CloseMenu)
-    }
-
-    fn toolbar(&self, colors: Palette) -> Element<'_, Message> {
+    fn toolbar(&self, settings: &ReaderSettings, colors: Palette) -> Element<'_, Message> {
         let leading: Element<'_, Message> = if has_native_traffic_lights() {
             space().width(72).into()
         } else {
@@ -1213,6 +1280,23 @@ impl Reader {
             chrome_button(Icon::Library, colors, Message::ShowLibrary),
             chrome_button(Icon::List, colors, Message::TogglePanel(Panel::Contents)),
             container(title).center_x(Length::Fill).clip(true),
+            chrome_button(
+                Icon::Search,
+                colors,
+                Message::Notes(NotesMessage::OpenSearch)
+            ),
+            chrome_button(
+                Icon::Bookmark,
+                Palette {
+                    secondary: if self.is_bookmarked(settings) {
+                        notes::RIBBON
+                    } else {
+                        colors.secondary
+                    },
+                    ..colors
+                },
+                Message::Notes(NotesMessage::ToggleBookmark)
+            ),
             text_button("Aa", colors, Message::TogglePanel(Panel::Appearance)),
             space().width(8),
         ]
@@ -1331,7 +1415,9 @@ impl Reader {
         colors: Palette,
     ) -> Element<'a, Message> {
         let content: Element<'a, Message> = match shown {
-            Some((layout, index)) => self.interactive(page(layout, index), colors).into(),
+            Some((layout, index)) => self
+                .interactive(page(layout, index), layout.chapter, colors)
+                .into(),
             None => space().into(),
         };
         container(content)
@@ -1357,7 +1443,7 @@ impl Reader {
                 .iter()
                 .flatten()
                 .map(|layout| -> Element<'a, Message> {
-                    container(self.interactive(flow(layout), colors))
+                    container(self.interactive(flow(layout), layout.chapter, colors))
                         .width(layout.column.width)
                         .into()
                 });
@@ -1387,8 +1473,10 @@ impl Reader {
         if chapter > 0 {
             content = content.push(nav_link("Previous Chapter", colors, Message::Previous));
         }
-        content = content
-            .push(container(self.interactive(flow(layout), colors)).width(layout.column.width));
+        content = content.push(
+            container(self.interactive(flow(layout), layout.chapter, colors))
+                .width(layout.column.width),
+        );
         if chapter + 1 < doc.chapters.len() {
             content = content.push(nav_link("Next Chapter", colors, Message::Next));
         }
@@ -1399,7 +1487,7 @@ impl Reader {
             .into()
     }
 
-    fn contents_panel<'a>(&'a self, doc: &'a folio_layout::Book) -> Element<'a, Message> {
+    fn contents_list<'a>(&'a self, doc: &'a folio_layout::Book) -> Element<'a, Message> {
         if doc.contents.is_empty() {
             return container(
                 text("This book has no table of contents.")
@@ -1441,22 +1529,14 @@ impl Reader {
             .style(borderless_button_style)
             .into()
         });
-        column![
-            text("Contents")
-                .size(text_size::CALLOUT)
-                .font(ui_font_weight(font::Weight::Semibold))
-                .style(|theme: &Theme| text::Style {
-                    color: Some(tokens(theme).secondary_label),
-                }),
+        container(
             scrollable(Column::with_children(entries).spacing(1).padding(Padding {
                 right: 10.0,
                 ..Padding::ZERO
             }))
             .height(Length::Shrink),
-        ]
-        .spacing(6)
-        .width(300)
-        .max_width(300)
+        )
+        .max_height((self.size.height - 150.0).max(120.0))
         .into()
     }
 }
@@ -1797,11 +1877,14 @@ mod tests {
     }
 
     /// A reader showing a laid-out book whose chapters have these page counts.
-    fn laid_out(pages: &[usize]) -> (Reader, ReaderSettings) {
+    pub(super) fn laid_out(pages: &[usize]) -> (Reader, ReaderSettings) {
         laid_out_with(pages, ReaderSettings::default())
     }
 
-    fn laid_out_with(pages: &[usize], settings: ReaderSettings) -> (Reader, ReaderSettings) {
+    pub(super) fn laid_out_with(
+        pages: &[usize],
+        settings: ReaderSettings,
+    ) -> (Reader, ReaderSettings) {
         let chapters = pages
             .iter()
             .enumerate()
@@ -1857,7 +1940,7 @@ mod tests {
         assert!(!reader.previous(&settings), "the first spread");
     }
 
-    fn scrolling() -> ReaderSettings {
+    pub(super) fn scrolling() -> ReaderSettings {
         ReaderSettings {
             mode: ReadingMode::Scroll,
             ..ReaderSettings::default()
@@ -1940,7 +2023,7 @@ mod tests {
     }
 
     /// Presses the start of the text at `at`, on a page whose corner is `origin`.
-    fn press(reader: &Reader, at: Locator, page: usize, origin: Point) -> Press {
+    pub(super) fn press(reader: &Reader, at: Locator, page: usize, origin: Point) -> Press {
         let layout = reader.layouts[at.chapter].as_ref().unwrap();
         let y = layout.y_of(at) - layout.pages[page].top + 5.0;
         Press {
@@ -1956,7 +2039,7 @@ mod tests {
         }
     }
 
-    fn at(chapter: usize, block: usize, offset: usize) -> Locator {
+    pub(super) fn at(chapter: usize, block: usize, offset: usize) -> Locator {
         Locator {
             chapter,
             block,
@@ -2066,10 +2149,10 @@ mod tests {
         // A right-click inside keeps the selection; copying closes the menu.
         let menu = press(&reader, at(0, 0, 2), 0, origin);
         reader.update(Message::Pointer(Pointer::Menu(menu)), &mut settings);
-        assert!(reader.menu.is_some());
+        assert!(reader.notes.bar.is_some());
         assert_eq!(reader.selected_text().as_deref(), Some("Page.\n\nPa"));
         assert!(reader.update(Message::Copy, &mut settings).task.is_some());
-        assert!(reader.menu.is_none());
+        assert!(reader.notes.bar.is_none());
         reader.update(Message::ClearSelection, &mut settings);
         assert!(reader.update(Message::Copy, &mut settings).task.is_none());
         // ⌘A takes the whole section.
@@ -2211,7 +2294,7 @@ mod tests {
         assert!(reader.spread(&settings));
     }
 
-    fn sample_book() -> Book {
+    pub(super) fn sample_book() -> Book {
         Book {
             id: folio_core::BookId::new(),
             hash: String::new(),
