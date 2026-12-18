@@ -142,13 +142,13 @@ cover art get a generated one, like <i>The Odyssey</i> below.</sub>
 | EPUB 2 / 3 | ✅ | ✅ | DRM-free only |
 | PDF | ✅ | ✅ | via PDFium |
 | M4B / MP3 / FLAC / Ogg | ✅ | 🔖 bookmarks | audiobooks |
-| CBZ, TXT | 🗓️ | — | planned for 0.8 |
+| CBZ, TXT | 🗓️ | — | planned for 0.9 |
 
 ## Installation
 
 ### Pre-built packages
 
-Packages will be published on the Releases page starting with **0.10.0**.
+Packages will be published on the Releases page starting with **0.11.0**.
 Until then, macOS users can [build Folio.app](#build-a-macos-app) themselves.
 
 | Platform | Package |
@@ -192,7 +192,7 @@ The app is written to `target/bundle/macos/Folio.app`. Options:
 
 An ad-hoc signed app runs on the Mac that built it. Copied to another Mac, macOS blocks it the
 first time; open it from the context menu (**Open**) or allow it under
-**System Settings → Privacy & Security**. Notarized `.dmg` releases arrive in 0.10.0.
+**System Settings → Privacy & Security**. Notarized `.dmg` releases arrive in 0.11.0.
 
 ### Where your data lives
 
@@ -222,6 +222,8 @@ off. Click the page margins or use the arrow keys to turn pages, drag the slider
 jump, and use **Aa** for themes, fonts, text size, line spacing, justification,
 scrolling view and two-page spreads. In scrolling view, **Continuous Scrolling** (on by
 default) scrolls through the whole book; turn it off to read one section at a time.
+Text stops at a comfortable reading width in wide windows; turn on **Fit Window Width**
+to let it fill the window.
 
 | Action | macOS | Windows / Linux |
 |---|---|---|
@@ -266,12 +268,13 @@ for the complete list.
 | 0.2.0 | Library — import, covers, collections, search |
 | 0.3.0 | EPUB reader — layout engine, themes, pagination |
 | 0.4.0 | Continuous scrolling through the whole book |
-| 0.5.0 | Annotations & Home — highlights, notes, goals |
-| 0.6.0 | PDF support |
-| 0.7.0 | Audiobooks |
-| 0.8.0 | Read Aloud, dictionary, CBZ & TXT |
-| 0.9.0 | Accessibility, localization, polish |
-| 0.10.0 | Release candidate & packaging |
+| 0.5.0 | Fit Window Width option for the text column |
+| 0.6.0 | Annotations & Home — highlights, notes, goals |
+| 0.7.0 | PDF support |
+| 0.8.0 | Audiobooks |
+| 0.9.0 | Read Aloud, dictionary, CBZ & TXT |
+| 0.10.0 | Accessibility, localization, polish |
+| 0.11.0 | Release candidate & packaging |
 | **1.0.0** | **Stable release** |
 
 ## Contributing

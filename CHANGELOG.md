@@ -4,6 +4,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-17
+
+### Added
+
+- **app:** Fit Window Width: an option in the Aa panel, off by default, that lets the text column fill the window instead of stopping at a comfortable reading width, in paged, two-page and scrolling views. Very wide windows keep two pages at larger text sizes
+- **core:** the `fit_width` reader setting
+
+### Changed
+
+- **docs:** the roadmap's later milestones move up one minor version again: Annotations & Home is now 0.6.0, and the release candidate 0.11.0
+
 ## [0.4.0] - 2026-12-17
 
 ### Added
