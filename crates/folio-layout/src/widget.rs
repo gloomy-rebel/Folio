@@ -53,6 +53,45 @@ pub struct Press {
     pub page: usize,
 }
 
+/// Text drawn with a highlight or a line under it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mark {
+    /// Start of the text.
+    pub start: Locator,
+    /// End of the text.
+    pub end: Locator,
+    /// Its colour.
+    pub color: Color,
+    /// How it is drawn.
+    pub style: MarkStyle,
+}
+
+/// How a [`Mark`] is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkStyle {
+    /// The whole height of the line, so selected lines join up.
+    Selection,
+    /// A band behind the text, like a marker pen.
+    Highlight,
+    /// A line under the text.
+    Underline,
+}
+
+/// A sign in the margin next to a line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Flag {
+    /// The line.
+    pub at: Locator,
+    /// Its colour.
+    pub color: Color,
+    /// A bookmark's ribbon in the right margin, rather than a note's square in
+    /// the left one.
+    pub ribbon: bool,
+}
+
+/// Room used by margin signs on either side of the text.
+const FLAG_MARGIN: f32 = 30.0;
+
 /// What the widget remembers between events.
 #[derive(Debug, Default)]
 struct State {
@@ -68,7 +107,8 @@ pub struct PageView<'a, Message> {
     bottom: f32,
     color: Color,
     on_pointer: Option<Box<dyn Fn(Pointer) -> Message + 'a>>,
-    selection: Option<(Locator, Locator, Color)>,
+    marks: Vec<Mark>,
+    flags: Vec<Flag>,
     page: usize,
     height: Length,
 }
@@ -91,7 +131,8 @@ pub fn page<Message>(layout: &ChapterLayout, index: usize) -> PageView<'_, Messa
         bottom: page.map_or(0.0, |p| p.bottom),
         color: Color::BLACK,
         on_pointer: None,
-        selection: None,
+        marks: Vec::new(),
+        flags: Vec::new(),
         page: index.min(layout.pages.len().saturating_sub(1)),
         height: Length::Fill,
     }
@@ -105,7 +146,8 @@ pub fn flow<Message>(layout: &ChapterLayout) -> PageView<'_, Message> {
         bottom: layout.height,
         color: Color::BLACK,
         on_pointer: None,
-        selection: None,
+        marks: Vec::new(),
+        flags: Vec::new(),
         page: 0,
         height: Length::Fixed(layout.height.max(1.0)),
     }
@@ -126,11 +168,46 @@ impl<'a, Message> PageView<'a, Message> {
         self
     }
 
-    /// Highlights the text between two positions.
+    /// Draws marks behind the text, in order.
     #[must_use]
-    pub fn selection(mut self, range: Option<(Locator, Locator)>, color: Color) -> Self {
-        self.selection = range.map(|(start, end)| (start, end, color));
+    pub fn marks(mut self, marks: Vec<Mark>) -> Self {
+        self.marks = marks;
         self
+    }
+
+    /// Draws signs in the margins.
+    #[must_use]
+    pub fn flags(mut self, flags: Vec<Flag>) -> Self {
+        self.flags = flags;
+        self
+    }
+
+    fn draw_flags<Renderer: renderer::Renderer>(
+        &self,
+        renderer: &mut Renderer,
+        offset: Vector,
+        width: f32,
+    ) {
+        for flag in &self.flags {
+            let y = self.layout.y_of(flag.at);
+            if flag.at.chapter != self.layout.chapter || y + 1.0 < self.top || y >= self.bottom {
+                continue;
+            }
+            let (x, size) = if flag.ribbon {
+                (width + 12.0, Size::new(11.0, 20.0))
+            } else {
+                (-22.0, Size::new(10.0, 10.0))
+            };
+            let y = if flag.ribbon { y } else { y + 8.0 };
+            renderer.fill_quad(
+                Quad {
+                    bounds: Rectangle::new(Point::new(x, y), size) + offset,
+                    border: iced::Border::default().rounded(2.5),
+                    ..Quad::default()
+                },
+                flag.color,
+            );
+        }
     }
 
     /// Whether `point` (relative to the widget) is on an image.
@@ -256,6 +333,19 @@ where
         let offset = Vector::new(bounds.x, bounds.y - self.top);
         let color = self.color;
 
+        let margins = Rectangle {
+            x: page.x - FLAG_MARGIN,
+            width: page.width + 2.0 * FLAG_MARGIN,
+            ..page
+        };
+        if !self.flags.is_empty()
+            && let Some(clip) = margins.intersection(viewport)
+        {
+            renderer.with_layer(clip, |renderer| {
+                self.draw_flags(renderer, offset, bounds.width);
+            });
+        }
+
         renderer.with_layer(clip, |renderer| {
             // Publisher backgrounds, as a quiet tint of the text colour so they
             // suit every reading theme.
@@ -272,14 +362,27 @@ where
                     Color { a: 0.07, ..color },
                 );
             }
-            if let Some((start, end, tint)) = self.selection {
-                for rect in self.layout.highlights(start, end, from, to) {
+            for mark in &self.marks {
+                for rect in self.layout.highlights(mark.start, mark.end, from, to) {
+                    let bounds = match mark.style {
+                        MarkStyle::Selection => rect,
+                        MarkStyle::Highlight => Rectangle {
+                            y: rect.y + rect.height * 0.07,
+                            height: rect.height * 0.86,
+                            ..rect
+                        },
+                        MarkStyle::Underline => Rectangle {
+                            y: rect.y + rect.height * 0.88,
+                            height: 2.0,
+                            ..rect
+                        },
+                    };
                     renderer.fill_quad(
                         Quad {
-                            bounds: rect + offset,
+                            bounds: bounds + offset,
                             ..Quad::default()
                         },
-                        tint,
+                        mark.color,
                     );
                 }
             }

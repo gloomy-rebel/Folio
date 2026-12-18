@@ -12,6 +12,7 @@ pub mod content;
 pub mod css;
 pub mod dom;
 pub mod layout;
+pub mod search;
 pub mod selection;
 pub mod widget;
 
