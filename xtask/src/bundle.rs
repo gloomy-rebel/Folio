@@ -87,6 +87,12 @@ pub fn run(options: &Options) -> Result<(), String> {
     };
     let app = assemble(&out, &binary, &icon, &info, &license)?;
     let library = add_pdfium(&app, &pdfium, options.universal)?;
+    let licenses = app.join("Contents/Resources/Licenses");
+    fs::copy(
+        root.join("assets/licenses/opus.txt"),
+        licenses.join("opus.txt"),
+    )
+    .map_err(|e| format!("copying the Opus licence: {e}"))?;
 
     step("Signing", options.sign.as_deref().unwrap_or("ad-hoc"));
     // Inside out: the library first, as the app's signature covers it.
@@ -217,11 +223,15 @@ fn build(root: &Path, triple: Option<&str>) -> Result<(), String> {
     );
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut command = Command::new(cargo);
+    // Plays Opus audiobooks; the library for it is built with CMake.
+    command.env("CMAKE", cmake()?);
     command
         .current_dir(root)
         .env("MACOSX_DEPLOYMENT_TARGET", MINIMUM_SYSTEM)
         .args([
             "build",
+            "--features",
+            "folio-app/opus",
             "--release",
             "--package",
             "folio-app",
@@ -232,6 +242,28 @@ fn build(root: &Path, triple: Option<&str>) -> Result<(), String> {
         command.args(["--target", triple]);
     }
     execute(&mut command)
+}
+
+/// Finds `CMake`: on the path, as `CMAKE` says, or where its installer puts it.
+fn cmake() -> Result<PathBuf, String> {
+    let named = std::env::var_os("CMAKE").map(PathBuf::from);
+    named
+        .into_iter()
+        .chain([
+            PathBuf::from("cmake"),
+            PathBuf::from("/Applications/CMake.app/Contents/bin/cmake"),
+        ])
+        .find(|cmake| {
+            Command::new(cmake)
+                .arg("--version")
+                .output()
+                .is_ok_and(|output| output.status.success())
+        })
+        .ok_or_else(|| {
+            "CMake is needed to build the Opus decoder. Install it from https://cmake.org \
+             or with `brew install cmake`."
+                .into()
+        })
 }
 
 pub fn execute(command: &mut Command) -> Result<(), String> {
