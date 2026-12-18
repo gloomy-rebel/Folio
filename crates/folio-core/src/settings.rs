@@ -92,6 +92,9 @@ pub struct ReaderSettings {
     /// In scrolling view, scroll through the whole book rather than one section
     /// at a time.
     pub continuous: bool,
+    /// Let the text column fill the window instead of stopping at a comfortable
+    /// reading width.
+    pub fit_width: bool,
 }
 
 impl ReaderSettings {
@@ -110,6 +113,7 @@ impl Default for ReaderSettings {
             mode: ReadingMode::Paged,
             two_pages: true,
             continuous: true,
+            fit_width: false,
         }
     }
 }
@@ -216,6 +220,7 @@ mod tests {
         assert!(partial.reader.justify);
         // Settings saved before continuous scrolling existed turn it on.
         assert!(partial.reader.continuous);
+        assert!(!partial.reader.fit_width);
         assert!(partial.copy_to_library);
     }
 }
