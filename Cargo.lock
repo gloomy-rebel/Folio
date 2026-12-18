@@ -1236,7 +1236,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "folio-app"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "folio-aqua",
@@ -1257,14 +1257,14 @@ dependencies = [
 
 [[package]]
 name = "folio-aqua"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "iced",
 ]
 
 [[package]]
 name = "folio-audio"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "rodio",
  "symphonia",
@@ -1275,7 +1275,7 @@ dependencies = [
 
 [[package]]
 name = "folio-core"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "blake3",
  "directories",
@@ -1294,7 +1294,7 @@ dependencies = [
 
 [[package]]
 name = "folio-formats"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "image",
  "lofty",
@@ -1307,7 +1307,7 @@ dependencies = [
 
 [[package]]
 name = "folio-layout"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "folio-formats",
  "html5ever",
@@ -6041,7 +6041,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "resvg",
  "tempfile",

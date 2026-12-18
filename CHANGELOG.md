@@ -4,6 +4,31 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-18
+
+### Added
+
+- **app:** audiobook player with cover, chapters, a slider per chapter, skipping by 15 or 30 seconds and volume
+- **app:** playback speed from 0.5× to 3× at natural pitch, remembered for each book
+- **app:** sleep timer, in minutes or until the end of the chapter, with a gentle fade-out
+- **app:** bookmarks with notes in audiobooks, exported as Markdown or JSON
+- **app:** mini-player in the library; closing the player window keeps the book playing
+- **app:** media keys and the system's Now Playing controls
+- **app:** listening counts towards reading goals and streaks, and reaching the end marks a book as finished
+- **audio:** new playback engine for M4B, M4A, MP3, FLAC, Ogg Vorbis and, with the `opus` feature, Opus
+- **core:** a folder of audio files is added as one audiobook with a chapter per file
+- **formats:** chapters in M4B, MP3 and Ogg files
+
+### Changed
+
+- **xtask:** `cargo xtask bundle` needs CMake, as Folio.app includes Opus
+- **core:** the library database is upgraded; a backup is saved next to it first
+
+### Notes
+
+- HE-AAC files play without their highest frequencies and sound a little duller
+- Audiobook files added one by one in earlier versions stay separate books; remove them and add their folder to combine them
+
 ## [0.8.0] - 2026-12-18
 
 ### Added
