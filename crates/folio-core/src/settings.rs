@@ -89,6 +89,9 @@ pub struct ReaderSettings {
     pub mode: ReadingMode,
     /// Show two pages side by side when the window is wide enough.
     pub two_pages: bool,
+    /// In scrolling view, scroll through the whole book rather than one section
+    /// at a time.
+    pub continuous: bool,
 }
 
 impl ReaderSettings {
@@ -106,6 +109,7 @@ impl Default for ReaderSettings {
             justify: true,
             mode: ReadingMode::Paged,
             two_pages: true,
+            continuous: true,
         }
     }
 }
@@ -210,6 +214,8 @@ mod tests {
         assert_eq!(partial.view, LibraryView::List);
         assert_eq!(partial.reader.font_size, 24.0);
         assert!(partial.reader.justify);
+        // Settings saved before continuous scrolling existed turn it on.
+        assert!(partial.reader.continuous);
         assert!(partial.copy_to_library);
     }
 }
