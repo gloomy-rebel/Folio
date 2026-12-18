@@ -43,6 +43,12 @@ const RESIZE_SETTLE: Duration = Duration::from_millis(180);
 const SIZE_STEP: f32 = 2.0;
 /// Scroll container id for scrolling mode.
 const SCROLL_ID: &str = "reader-scroll";
+/// Space above the first section in scrolling view.
+const SCROLL_TOP: f32 = 24.0;
+/// Space between sections in continuous scrolling.
+const SECTION_GAP: f32 = 56.0;
+/// Room left above the target of a jump in continuous scrolling.
+const JUMP_MARGIN: f32 = 16.0;
 
 /// Line spacing presets: label and multiple.
 pub const LINE_SPACINGS: [(&str, f32); 3] = [("Compact", 1.25), ("Normal", 1.45), ("Relaxed", 1.7)];
@@ -178,7 +184,10 @@ pub enum Message {
     SetLineSpacing(f32),
     SetJustify(bool),
     SetScrolling(bool),
+    SetContinuous(bool),
     SetTwoPages(bool),
+    /// Scrolls the scrolling view by this many pixels (negative is up).
+    ScrollBy(f32),
     // Window chrome, handled by the application with this window's id.
     Drag,
     ToggleMaximize,
@@ -347,6 +356,56 @@ impl Reader {
 
     fn all_laid_out(&self) -> bool {
         !self.layouts.is_empty() && self.layouts.iter().all(Option::is_some)
+    }
+
+    /// Whether the whole book scrolls as one: continuous scrolling is on and every
+    /// section is laid out. Until then the current section shows on its own.
+    fn continuous(&self, settings: &ReaderSettings) -> bool {
+        settings.mode == ReadingMode::Scroll && settings.continuous && self.all_laid_out()
+    }
+
+    /// The top of each section in the continuous scrolling view, in order.
+    fn section_tops(&self) -> Vec<f32> {
+        let mut top = SCROLL_TOP;
+        self.layouts
+            .iter()
+            .map(|layout| {
+                let this = top;
+                top += layout.as_ref().map_or(0.0, |l| l.height) + SECTION_GAP;
+                this
+            })
+            .collect()
+    }
+
+    /// The book position at the top of the scrolling view, `offset` pixels down.
+    /// The inverse of `offset_of`.
+    fn locator_at_offset(&self, offset: f32, settings: &ReaderSettings) -> Option<Locator> {
+        if self.continuous(settings) {
+            // Mirrors `offset_of`: the place is read just below the jump margin.
+            let offset = offset + JUMP_MARGIN;
+            let tops = self.section_tops();
+            // The last section that starts above the middle of the gap before it.
+            let chapter = tops
+                .iter()
+                .rposition(|&top| top - SECTION_GAP / 2.0 <= offset)
+                .unwrap_or(0);
+            let layout = self.layouts.get(chapter)?.as_ref()?;
+            Some(layout.locator_at((offset - tops[chapter]).max(0.0)))
+        } else {
+            Some(self.current()?.locator_at((offset - SCROLL_TOP).max(0.0)))
+        }
+    }
+
+    /// The scroll offset that shows `locator` at the top of the scrolling view.
+    fn offset_of(&self, locator: Locator, settings: &ReaderSettings) -> Option<f32> {
+        let layout = self.layouts.get(locator.chapter)?.as_ref()?;
+        if self.continuous(settings) {
+            // A little room above, so a heading does not sit against the toolbar.
+            let y = self.section_tops()[locator.chapter] + layout.y_of(locator);
+            Some((y - JUMP_MARGIN).max(0.0))
+        } else {
+            Some(layout.y_of(locator))
+        }
     }
 
     /// Lays the book out again if the window or typography changed.
@@ -526,8 +585,8 @@ impl Reader {
         )
     }
 
-    fn restore_scroll(&mut self) -> Task<Message> {
-        let Some(y) = self.current().map(|layout| layout.y_of(self.location)) else {
+    fn restore_scroll(&mut self, settings: &ReaderSettings) -> Task<Message> {
+        let Some(y) = self.offset_of(self.location, settings) else {
             return Task::none();
         };
         self.scroll_pending = false;
@@ -555,7 +614,12 @@ impl Reader {
                 {
                     let chapter = laid.chapter;
                     *slot = Some(laid);
-                    if chapter == self.location.chapter
+                    if self.continuous(settings) {
+                        // The whole book just became available: it replaces the
+                        // section shown so far, at the same spot.
+                        self.scroll_pending = true;
+                        outcome.task = Some(Self::schedule_restore());
+                    } else if chapter == self.location.chapter
                         && settings.mode == ReadingMode::Scroll
                         && self.scroll_pending
                     {
@@ -617,14 +681,14 @@ impl Reader {
             }
             Message::RestoreScroll => {
                 if self.scroll_pending {
-                    outcome.task = Some(self.restore_scroll());
+                    outcome.task = Some(self.restore_scroll(settings));
                 }
             }
-            Message::Scrolled(y) => {
+            Message::Scrolled(offset) => {
                 if !self.scroll_pending
-                    && let Some(layout) = self.current()
+                    && let Some(locator) = self.locator_at_offset(offset, settings)
                 {
-                    self.location = layout.locator_at(y);
+                    self.location = locator;
                 }
             }
             Message::SetTheme(theme) => {
@@ -670,6 +734,19 @@ impl Reader {
                 settings.two_pages = two;
                 outcome.settings_changed = true;
             }
+            Message::SetContinuous(continuous) => {
+                settings.continuous = continuous;
+                outcome.settings_changed = true;
+                // Same layouts, different view: stay at the same spot.
+                self.scroll_pending = true;
+                outcome.task = Some(Self::schedule_restore());
+            }
+            Message::ScrollBy(dy) => {
+                outcome.task = Some(iced::widget::operation::scroll_by(
+                    SCROLL_ID,
+                    scrollable::AbsoluteOffset { x: 0.0, y: dy },
+                ));
+            }
             Message::Drag
             | Message::ToggleMaximize
             | Message::TrafficLight(_)
@@ -701,7 +778,23 @@ impl Reader {
             return None;
         };
         let paged = settings.mode == ReadingMode::Paged;
+        // A screenful, less a couple of lines so the reader keeps their place.
+        let line = settings.font_size * settings.line_spacing;
+        let screen = (self.size.height - TOOLBAR - FOOTER - 2.0 * line).max(line);
         match key.as_ref() {
+            keyboard::Key::Named(Named::Space) if !paged => {
+                Some(Message::ScrollBy(if modifiers.shift() {
+                    -screen
+                } else {
+                    screen
+                }))
+            }
+            keyboard::Key::Named(Named::PageDown) if !paged => Some(Message::ScrollBy(screen)),
+            keyboard::Key::Named(Named::PageUp) if !paged => Some(Message::ScrollBy(-screen)),
+            keyboard::Key::Named(Named::ArrowDown) if !paged => Some(Message::ScrollBy(3.0 * line)),
+            keyboard::Key::Named(Named::ArrowUp) if !paged => Some(Message::ScrollBy(-3.0 * line)),
+            keyboard::Key::Named(Named::ArrowRight) if !paged => Some(Message::Next),
+            keyboard::Key::Named(Named::ArrowLeft) if !paged => Some(Message::Previous),
             keyboard::Key::Named(Named::Escape) => {
                 if self.panel.is_some() {
                     Some(Message::ClosePanel)
@@ -753,7 +846,7 @@ impl Reader {
             }
             Document::Ready(doc) => match settings.mode {
                 ReadingMode::Paged => self.pages(settings, colors),
-                ReadingMode::Scroll => self.scrolling(doc, colors),
+                ReadingMode::Scroll => self.scrolling(doc, settings, colors),
             },
         };
 
@@ -967,11 +1060,38 @@ impl Reader {
     fn scrolling<'a>(
         &'a self,
         doc: &'a folio_layout::Book,
+        settings: &ReaderSettings,
         colors: Palette,
     ) -> Element<'a, Message> {
         let Some(layout) = self.current() else {
             return centered_note("Laying out…", colors);
         };
+        if self.continuous(settings) {
+            // The whole book, section after section. Each section only draws
+            // the part of it that is on screen.
+            let sections = self
+                .layouts
+                .iter()
+                .flatten()
+                .map(|layout| -> Element<'a, Message> {
+                    container(flow(layout).color(colors.text).on_link(Message::Link))
+                        .width(layout.column.width)
+                        .into()
+                });
+            let content = Column::with_children(sections)
+                .align_x(Alignment::Center)
+                .spacing(SECTION_GAP)
+                .padding(Padding {
+                    top: SCROLL_TOP,
+                    bottom: 48.0,
+                    ..Padding::ZERO
+                });
+            return scrollable(container(content).center_x(Length::Fill))
+                .id(SCROLL_ID)
+                .on_scroll(|viewport| Message::Scrolled(viewport.absolute_offset().y))
+                .height(Length::Fill)
+                .into();
+        }
         let chapter = self.location.chapter;
         let mut content = Column::new()
             .align_x(Alignment::Center)
@@ -993,7 +1113,7 @@ impl Reader {
         }
         scrollable(container(content).center_x(Length::Fill))
             .id(SCROLL_ID)
-            .on_scroll(|viewport| Message::Scrolled((viewport.absolute_offset().y - 24.0).max(0.0)))
+            .on_scroll(|viewport| Message::Scrolled(viewport.absolute_offset().y))
             .height(Length::Fill)
             .into()
     }
@@ -1309,12 +1429,20 @@ fn appearance_panel(settings: &ReaderSettings, dark_mode: bool) -> Element<'_, M
             settings.mode == ReadingMode::Scroll,
             Message::SetScrolling
         ),
-        switch(
-            "Two Pages When Wide",
-            settings.two_pages,
-            Message::SetTwoPages
-        ),
     ]
+    // Offered only while scrolling view is on.
+    .push((settings.mode == ReadingMode::Scroll).then(|| {
+        switch(
+            "Continuous Scrolling",
+            settings.continuous,
+            Message::SetContinuous,
+        )
+    }))
+    .push(switch(
+        "Two Pages When Wide",
+        settings.two_pages,
+        Message::SetTwoPages,
+    ))
     .spacing(12)
     .width(316)
     .into()
@@ -1403,6 +1531,10 @@ mod tests {
 
     /// A reader showing a laid-out book whose chapters have these page counts.
     fn laid_out(pages: &[usize]) -> (Reader, ReaderSettings) {
+        laid_out_with(pages, ReaderSettings::default())
+    }
+
+    fn laid_out_with(pages: &[usize], settings: ReaderSettings) -> (Reader, ReaderSettings) {
         let chapters = pages
             .iter()
             .enumerate()
@@ -1424,7 +1556,6 @@ mod tests {
             })
             .collect();
         let doc = Arc::new(folio_layout::Book::from_chapters(chapters));
-        let settings = ReaderSettings::default();
         let mut reader = Reader::new(sample_book());
         reader.size = Size::new(1200.0, 800.0);
         let column = reader.column(&settings);
@@ -1457,6 +1588,132 @@ mod tests {
         assert!(reader.previous(&settings));
         assert_eq!(spread(&reader), [Some((0, 0)), Some((1, 0))]);
         assert!(!reader.previous(&settings), "the first spread");
+    }
+
+    fn scrolling() -> ReaderSettings {
+        ReaderSettings {
+            mode: ReadingMode::Scroll,
+            ..ReaderSettings::default()
+        }
+    }
+
+    #[test]
+    fn continuous_scrolling_spans_every_section() {
+        let (reader, settings) = laid_out_with(&[1, 3, 2], scrolling());
+        assert!(reader.continuous(&settings));
+        let tops = reader.section_tops();
+        assert_eq!(tops.len(), 3);
+        assert!((tops[0] - SCROLL_TOP).abs() < f32::EPSILON);
+        let height = |c: usize| reader.layouts[c].as_ref().unwrap().height;
+        assert!((tops[1] - (tops[0] + height(0) + SECTION_GAP)).abs() < 0.01);
+        assert!((tops[2] - (tops[1] + height(1) + SECTION_GAP)).abs() < 0.01);
+
+        // Positions and offsets convert both ways, across section boundaries.
+        for chapter in 0..3 {
+            let layout = reader.layouts[chapter].as_ref().unwrap();
+            for item in &layout.items {
+                let locator = Locator {
+                    chapter,
+                    block: item.block,
+                    offset: 0,
+                };
+                let offset = reader.offset_of(locator, &settings).unwrap();
+                assert_eq!(reader.locator_at_offset(offset, &settings), Some(locator));
+            }
+        }
+        // Scrolling into the gap before a section counts as that section once
+        // past the middle of the gap.
+        assert_eq!(
+            reader
+                .locator_at_offset(tops[1] - SECTION_GAP / 4.0 - JUMP_MARGIN, &settings)
+                .map(|l| l.chapter),
+            Some(1)
+        );
+        assert_eq!(
+            reader
+                .locator_at_offset(tops[1] - SECTION_GAP * 0.75 - JUMP_MARGIN, &settings)
+                .map(|l| l.chapter),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn continuous_scrolling_waits_for_the_whole_book() {
+        let (mut reader, settings) = laid_out_with(&[1, 3, 2], scrolling());
+        reader.layouts[2] = None;
+        assert!(
+            !reader.continuous(&settings),
+            "one section shows until all are ready"
+        );
+        let (reader, mut settings) = laid_out_with(&[1, 3], scrolling());
+        settings.continuous = false;
+        assert!(!reader.continuous(&settings), "turned off");
+        settings.continuous = true;
+        settings.mode = ReadingMode::Paged;
+        assert!(!reader.continuous(&settings), "paged view");
+    }
+
+    #[test]
+    fn switching_continuous_keeps_the_place() {
+        let (mut reader, mut settings) = laid_out_with(&[2, 2], scrolling());
+        reader.location = Locator {
+            chapter: 1,
+            block: 1,
+            offset: 0,
+        };
+        reader.scroll_pending = false;
+        let outcome = reader.update(Message::SetContinuous(false), &mut settings);
+        assert!(!settings.continuous);
+        assert!(outcome.settings_changed);
+        assert!(
+            outcome.task.is_some() && reader.scroll_pending,
+            "scrolls back to the spot"
+        );
+        assert_eq!(reader.location.chapter, 1);
+    }
+
+    #[test]
+    fn scrolling_keys_scroll() {
+        use keyboard::key::Named;
+        let reader = Reader::new(sample_book());
+        let settings = scrolling();
+        let press = |key: keyboard::Key, modifiers: keyboard::Modifiers| {
+            let event = keyboard::Event::KeyPressed {
+                key: key.clone(),
+                modified_key: key,
+                physical_key: keyboard::key::Physical::Unidentified(
+                    keyboard::key::NativeCode::Unidentified,
+                ),
+                location: keyboard::Location::Standard,
+                modifiers,
+                text: None,
+                repeat: false,
+            };
+            reader.shortcut(&event, &settings)
+        };
+        let named = |n| keyboard::Key::Named(n);
+        let none = keyboard::Modifiers::empty();
+        assert!(
+            matches!(press(named(Named::Space), none), Some(Message::ScrollBy(dy)) if dy > 0.0)
+        );
+        assert!(matches!(
+            press(named(Named::Space), keyboard::Modifiers::SHIFT),
+            Some(Message::ScrollBy(dy)) if dy < 0.0
+        ));
+        assert!(
+            matches!(press(named(Named::PageUp), none), Some(Message::ScrollBy(dy)) if dy < 0.0)
+        );
+        assert!(
+            matches!(press(named(Named::ArrowDown), none), Some(Message::ScrollBy(dy)) if dy > 0.0)
+        );
+        assert!(matches!(
+            press(named(Named::ArrowRight), none),
+            Some(Message::Next)
+        ));
+        assert!(matches!(
+            press(named(Named::ArrowLeft), none),
+            Some(Message::Previous)
+        ));
     }
 
     #[test]
