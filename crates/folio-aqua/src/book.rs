@@ -93,16 +93,34 @@ pub fn placeholder_cover<'a, Message: 'a>(
         .into()
 }
 
-/// A cover thumbnail loaded from disk, sized for the grid and rounded.
+/// The size at which a cover of `pixels` (width, height) fits a `width` × `height`
+/// box without cropping. Unknown sizes fill the box.
+pub fn fit_cover(width: f32, height: f32, pixels: Option<(u32, u32)>) -> (f32, f32) {
+    let Some((w, h)) = pixels.filter(|&(w, h)| w > 0 && h > 0) else {
+        return (width, height);
+    };
+    let aspect = w as f32 / h as f32;
+    if aspect > width / height {
+        (width, (width / aspect).round())
+    } else {
+        ((height * aspect).round(), height)
+    }
+}
+
+/// A cover thumbnail loaded from disk, rounded and scaled to fit a `width` ×
+/// `height` box at its own proportions, like the covers on a Books shelf.
+/// `pixels` is the image's size, when known.
 pub fn cover_image<'a, Message: 'a>(
     path: &std::path::Path,
     width: f32,
     height: f32,
+    pixels: Option<(u32, u32)>,
 ) -> Element<'a, Message> {
+    let (width, height) = fit_cover(width, height, pixels);
     iced::widget::image(path)
         .width(width)
         .height(height)
-        .content_fit(iced::ContentFit::Cover)
+        .content_fit(iced::ContentFit::Fill)
         .border_radius(radius::COVER)
         .into()
 }
@@ -189,6 +207,12 @@ pub fn book_tile<'a, Message: Clone + 'a>(
         },
         ..container::Style::default()
     });
+    // Covers of any shape stand on the same shelf line.
+    let framed_cover = container(framed_cover)
+        .width(metrics::COVER_WIDTH)
+        .height(metrics::COVER_HEIGHT)
+        .align_x(Alignment::Start)
+        .align_y(Alignment::End);
 
     let status: Element<'a, Message> = match progress {
         None => text("NEW")
@@ -256,6 +280,19 @@ pub fn book_tile<'a, Message: Clone + 'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn covers_fit_without_cropping() {
+        // A 4:5 cover in a 2:3 box: full width, shorter.
+        assert_eq!(fit_cover(140.0, 210.0, Some((640, 795))), (140.0, 174.0));
+        // A tall, narrow cover: full height, narrower.
+        assert_eq!(fit_cover(140.0, 210.0, Some((100, 200))), (105.0, 210.0));
+        // An exact 2:3 cover fills the box.
+        assert_eq!(fit_cover(140.0, 210.0, Some((280, 420))), (140.0, 210.0));
+        // Unknown or broken sizes fill the box.
+        assert_eq!(fit_cover(140.0, 210.0, None), (140.0, 210.0));
+        assert_eq!(fit_cover(140.0, 210.0, Some((0, 10))), (140.0, 210.0));
+    }
 
     #[test]
     fn cover_palette_is_stable() {

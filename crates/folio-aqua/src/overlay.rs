@@ -33,17 +33,28 @@ pub fn panel_style(theme: &Theme) -> container::Style {
     }
 }
 
-/// Shows `sheet` centred above `base` on a dimmed backdrop.
+/// Puts `overlay` above `base`.
+///
+/// The result is a two-layer stack whether or not there is an overlay, so the
+/// widget tree keeps its shape as overlays come and go. iced keeps widget state
+/// (such as a scroll offset) by position in that tree: wrapping `base` only while
+/// an overlay shows would reset everything inside it.
+fn layered<'a, Message: 'a>(
+    base: impl Into<Element<'a, Message>>,
+    overlay: Option<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    stack![base.into(), overlay.unwrap_or_else(|| space().into())].into()
+}
+
+/// Shows `sheet`, if any, centred above `base` on a dimmed backdrop.
 /// Clicking the backdrop emits `on_dismiss`.
 pub fn modal<'a, Message: Clone + 'a>(
     base: impl Into<Element<'a, Message>>,
-    sheet: impl Into<Element<'a, Message>>,
+    sheet: Option<Element<'a, Message>>,
     on_dismiss: Message,
 ) -> Element<'a, Message> {
-    let panel = container(sheet).padding(20).style(panel_style);
-
-    stack![
-        base.into(),
+    let overlay = sheet.map(|sheet| {
+        let panel = container(sheet).padding(20).style(panel_style);
         opaque(
             mouse_area(
                 container(opaque(panel))
@@ -54,29 +65,27 @@ pub fn modal<'a, Message: Clone + 'a>(
                             ..Color::BLACK
                         })),
                         ..container::Style::default()
-                    })
+                    }),
             )
-            .on_press(on_dismiss)
+            .on_press(on_dismiss),
         )
-    ]
-    .into()
+    });
+    layered(base, overlay)
 }
 
-/// Shows a pull-down `menu` near the top-right corner of `base`, `offset` pixels
-/// from the top and right edges. Clicking elsewhere emits `on_dismiss`.
+/// Shows a pull-down `menu`, if any, near the top-right corner of `base`, `offset`
+/// pixels from the top and right edges. Clicking elsewhere emits `on_dismiss`.
 pub fn pull_down<'a, Message: Clone + 'a>(
     base: impl Into<Element<'a, Message>>,
-    menu: impl Into<Element<'a, Message>>,
+    menu: Option<Element<'a, Message>>,
     offset: Padding,
     on_dismiss: Message,
 ) -> Element<'a, Message> {
-    let panel = container(menu)
-        .padding(5)
-        .width(Length::Shrink)
-        .style(panel_style);
-
-    stack![
-        base.into(),
+    let overlay = menu.map(|menu| {
+        let panel = container(menu)
+            .padding(5)
+            .width(Length::Shrink)
+            .style(panel_style);
         opaque(
             mouse_area(
                 container(opaque(panel))
@@ -84,28 +93,26 @@ pub fn pull_down<'a, Message: Clone + 'a>(
                     .height(Length::Fill)
                     .align_x(Alignment::End)
                     .align_y(Alignment::Start)
-                    .padding(offset)
+                    .padding(offset),
             )
-            .on_press(on_dismiss)
+            .on_press(on_dismiss),
         )
-    ]
-    .into()
+    });
+    layered(base, overlay)
 }
 
-/// Shows a popover `panel` above `base`, aligned to the left (`Alignment::Start`) or
-/// right (`Alignment::End`) edge with `offset` padding. Clicking elsewhere emits
-/// `on_dismiss`.
+/// Shows a popover `panel`, if any, above `base`, aligned to the left
+/// (`Alignment::Start`) or right (`Alignment::End`) edge with `offset` padding.
+/// Clicking elsewhere emits `on_dismiss`.
 pub fn popover<'a, Message: Clone + 'a>(
     base: impl Into<Element<'a, Message>>,
-    panel: impl Into<Element<'a, Message>>,
+    panel: Option<Element<'a, Message>>,
     align: Alignment,
     offset: Padding,
     on_dismiss: Message,
 ) -> Element<'a, Message> {
-    let panel = container(panel).padding(12).style(panel_style);
-
-    stack![
-        base.into(),
+    let overlay = panel.map(|panel| {
+        let panel = container(panel).padding(12).style(panel_style);
         opaque(
             mouse_area(
                 container(opaque(panel))
@@ -113,12 +120,12 @@ pub fn popover<'a, Message: Clone + 'a>(
                     .height(Length::Fill)
                     .align_x(align)
                     .align_y(Alignment::Start)
-                    .padding(offset)
+                    .padding(offset),
             )
-            .on_press(on_dismiss)
+            .on_press(on_dismiss),
         )
-    ]
-    .into()
+    });
+    layered(base, overlay)
 }
 
 /// A menu entry with an optional check mark. `on_press` of `None` disables it.
@@ -172,39 +179,45 @@ pub fn menu_heading<'a, Message: 'a>(label: &'a str) -> Element<'a, Message> {
     .into()
 }
 
-/// A floating, rounded notification at the bottom of `base`.
+/// A floating, rounded notification, if any, at the bottom of `base`.
 pub fn toast<'a, Message: 'a>(
     base: impl Into<Element<'a, Message>>,
-    message: &'a str,
+    message: Option<&'a str>,
 ) -> Element<'a, Message> {
-    let pill = container(text(message).size(text_size::BODY).font(ui_font()).style(
-        |theme: &Theme| text::Style {
-            color: Some(tokens(theme).label),
-        },
-    ))
-    .padding([8, 16])
-    .style(|theme: &Theme| container::Style {
-        border: Border::default().rounded(18).width(0.5).color(Color {
-            a: 0.12,
-            ..tokens(theme).label
-        }),
-        ..panel_style(theme)
-    });
+    let overlay = message.map(|message| {
+        let pill = container(text(message).size(text_size::BODY).font(ui_font()).style(
+            |theme: &Theme| text::Style {
+                color: Some(tokens(theme).label),
+            },
+        ))
+        .padding([8, 16])
+        .style(|theme: &Theme| container::Style {
+            border: Border::default().rounded(18).width(0.5).color(Color {
+                a: 0.12,
+                ..tokens(theme).label
+            }),
+            ..panel_style(theme)
+        });
 
-    stack![
-        base.into(),
         container(pill)
             .width(Length::Fill)
             .height(Length::Fill)
             .align_x(Alignment::Center)
             .align_y(Alignment::End)
             .padding(24)
-    ]
-    .into()
+            .into()
+    });
+    layered(base, overlay)
 }
 
-/// The highlight shown while files are dragged over the window.
-pub fn drop_target<'a, Message: 'a>(base: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+/// The highlight shown above `base` while files are dragged over the window.
+pub fn drop_target<'a, Message: 'a>(
+    base: impl Into<Element<'a, Message>>,
+    active: bool,
+) -> Element<'a, Message> {
+    if !active {
+        return layered(base, None);
+    }
     let badge = column![
         icon(Icon::Plus, 40.0, Color::BLACK).style(|theme: &Theme, _| {
             iced::widget::svg::Style {
@@ -221,24 +234,22 @@ pub fn drop_target<'a, Message: 'a>(base: impl Into<Element<'a, Message>>) -> El
     .spacing(10)
     .align_x(Alignment::Center);
 
-    stack![
-        base.into(),
-        container(badge)
-            .center(Length::Fill)
-            .style(|theme: &Theme| {
-                let t = tokens(theme);
-                container::Style {
-                    background: Some(Background::Color(Color {
-                        a: 0.08,
-                        ..t.accent
-                    })),
-                    border: Border::default()
-                        .rounded(radius::PANEL)
-                        .width(3.0)
-                        .color(t.accent),
-                    ..container::Style::default()
-                }
-            })
-    ]
-    .into()
+    let overlay = container(badge)
+        .center(Length::Fill)
+        .style(|theme: &Theme| {
+            let t = tokens(theme);
+            container::Style {
+                background: Some(Background::Color(Color {
+                    a: 0.08,
+                    ..t.accent
+                })),
+                border: Border::default()
+                    .rounded(radius::PANEL)
+                    .width(3.0)
+                    .color(t.accent),
+                ..container::Style::default()
+            }
+        })
+        .into();
+    layered(base, Some(overlay))
 }

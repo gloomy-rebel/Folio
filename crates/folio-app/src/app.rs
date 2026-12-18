@@ -69,6 +69,8 @@ pub struct Folio {
     pub(crate) books: Vec<Book>,
     /// Opened, unfinished books for Home.
     pub(crate) continue_reading: Vec<Book>,
+    /// Pixel sizes of cover thumbnails, so covers keep their proportions.
+    pub(crate) cover_sizes: std::collections::HashMap<std::path::PathBuf, (u32, u32)>,
     pub(crate) collections: Vec<Collection>,
     pub(crate) menu: Option<Menu>,
     pub(crate) sheet: Option<Sheet>,
@@ -214,6 +216,7 @@ impl Folio {
             search: String::new(),
             books: Vec::new(),
             continue_reading: Vec::new(),
+            cover_sizes: std::collections::HashMap::new(),
             collections: Vec::new(),
             menu: None,
             sheet: None,
@@ -296,6 +299,18 @@ impl Folio {
         } else {
             Vec::new()
         };
+        for path in self
+            .books
+            .iter()
+            .chain(&self.continue_reading)
+            .filter_map(|book| book.cover.as_ref())
+        {
+            if !self.cover_sizes.contains_key(path)
+                && let Ok(size) = image::image_dimensions(path)
+            {
+                self.cover_sizes.insert(path.clone(), size);
+            }
+        }
         // A deleted collection cannot stay selected.
         if let Section::Collection(id) = self.section
             && !self.collections.iter().any(|c| c.id == id)
@@ -772,7 +787,7 @@ impl Folio {
             && let Err(e) = library.set_position(
                 reader.book.id,
                 &reader.location.to_string(),
-                reader.progress(),
+                reader.progress(&self.settings.reader),
             )
         {
             tracing::warn!(error = %e, "could not save reading position");

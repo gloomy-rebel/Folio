@@ -35,6 +35,8 @@ const GUTTER: f32 = 72.0;
 const MAX_COLUMN: f32 = 680.0;
 /// Windows at least this wide show two pages side by side.
 const SPREAD_MIN_WIDTH: f32 = 1000.0;
+/// The narrowest spread column, in ems of the body text (about 40 characters).
+const SPREAD_MIN_EMS: f32 = 18.0;
 /// Pause after the last resize event before laying out again.
 const RESIZE_SETTLE: Duration = Duration::from_millis(180);
 /// Font size step for bigger / smaller text.
@@ -280,9 +282,19 @@ impl Reader {
         }
     }
 
-    /// Reading progress at the current position.
-    pub fn progress(&self) -> f32 {
-        self.document().map_or(0.0, |d| d.progress(self.location))
+    /// Reading progress at the current position: 100% once the last page shows.
+    pub fn progress(&self, settings: &ReaderSettings) -> f32 {
+        let Some(doc) = self.document() else {
+            return 0.0;
+        };
+        if settings.mode == ReadingMode::Paged
+            && let Some(total) = self.total_pages()
+            && let Some(first) = self.first_shown_global(settings)
+            && first + self.step(settings) >= total
+        {
+            return 1.0;
+        }
+        doc.progress(self.location)
     }
 
     fn typography(settings: &ReaderSettings) -> Typography {
@@ -295,11 +307,15 @@ impl Reader {
         }
     }
 
-    /// Whether two pages are shown side by side.
+    /// Whether two pages are shown side by side: in a wide window, and only while
+    /// each column still holds a comfortable line (about 40 characters) at the
+    /// current text size.
     pub fn spread(&self, settings: &ReaderSettings) -> bool {
+        let column = (self.size.width - 2.0 * self.padding() - GUTTER) / 2.0;
         settings.two_pages
             && settings.mode == ReadingMode::Paged
             && self.size.width >= SPREAD_MIN_WIDTH
+            && column.min(MAX_COLUMN) >= settings.font_size * SPREAD_MIN_EMS
     }
 
     /// Horizontal page padding for the window width.
@@ -403,12 +419,51 @@ impl Reader {
         if self.spread(settings) { 2 } else { 1 }
     }
 
+    /// The number of pages in the book, once every chapter is laid out.
+    fn total_pages(&self) -> Option<usize> {
+        self.all_laid_out()
+            .then(|| self.layouts.iter().flatten().map(|l| l.pages.len()).sum())
+    }
+
+    /// The book-wide index of the first page on screen, once every chapter is laid
+    /// out. Spreads pair book-wide pages, so a short section shares its spread
+    /// with the next one instead of leaving the right page blank.
+    fn first_shown_global(&self, settings: &ReaderSettings) -> Option<usize> {
+        let (page, _) = self.page_numbers()?;
+        Some(page - page % self.step(settings))
+    }
+
+    /// The chapter layout and page index of book-wide page `index`.
+    fn page_at_global(&self, mut index: usize) -> Option<(&Arc<ChapterLayout>, usize)> {
+        for layout in self.layouts.iter().flatten() {
+            if index < layout.pages.len() {
+                return Some((layout, index));
+            }
+            index -= layout.pages.len();
+        }
+        None
+    }
+
+    /// Moves to book-wide page `index`, if it exists.
+    fn show_global(&mut self, index: usize) -> bool {
+        match self.page_at_global(index) {
+            Some((layout, page)) => {
+                self.location = layout.pages[page].start;
+                true
+            }
+            None => false,
+        }
+    }
+
     fn first_shown(&self, layout: &ChapterLayout, settings: &ReaderSettings) -> usize {
         let page = layout.page_of(self.location);
         page - page % self.step(settings)
     }
 
     fn next(&mut self, settings: &ReaderSettings) -> bool {
+        if let Some(first) = self.first_shown_global(settings) {
+            return self.show_global(first + self.step(settings));
+        }
         let Some(layout) = self.current().cloned() else {
             return false;
         };
@@ -424,6 +479,11 @@ impl Reader {
     }
 
     fn previous(&mut self, settings: &ReaderSettings) -> bool {
+        if let Some(first) = self.first_shown_global(settings) {
+            return first
+                .checked_sub(self.step(settings))
+                .is_some_and(|index| self.show_global(index));
+        }
         let Some(layout) = self.current().cloned() else {
             return false;
         };
@@ -537,7 +597,11 @@ impl Reader {
                 outcome.task = Some(self.go_to(locator, settings));
             }
             Message::Link(link) => {
-                if let Some(target) = self.document().and_then(|d| d.resolve(&link)) {
+                if let Link::External(url) = &link {
+                    if link.is_followable() {
+                        open_externally(url.clone());
+                    }
+                } else if let Some(target) = self.document().and_then(|d| d.resolve(&link)) {
                     outcome.task = Some(self.go_to(target, settings));
                 }
             }
@@ -706,33 +770,38 @@ impl Reader {
         })
         .into();
 
-        if let (Some(panel), Some(doc)) = (self.panel, self.document()) {
-            let (content, align, offset) = match panel {
-                Panel::Contents => (
-                    self.contents_panel(doc),
-                    Alignment::Start,
-                    Padding {
-                        top: 44.0,
-                        left: if has_native_traffic_lights() {
-                            112.0
-                        } else {
-                            128.0
-                        },
-                        ..Padding::ZERO
+        // The popover layer is always present, so opening a panel never resets
+        // the scrolling view underneath it.
+        let panel = self
+            .panel
+            .zip(self.document())
+            .map(|(panel, doc)| match panel {
+                Panel::Contents => self.contents_panel(doc),
+                Panel::Appearance => appearance_panel(settings, dark_mode),
+            });
+        let (align, offset) = match self.panel {
+            Some(Panel::Appearance) => (
+                Alignment::End,
+                Padding {
+                    top: 44.0,
+                    right: 12.0,
+                    ..Padding::ZERO
+                },
+            ),
+            _ => (
+                Alignment::Start,
+                Padding {
+                    top: 44.0,
+                    left: if has_native_traffic_lights() {
+                        112.0
+                    } else {
+                        128.0
                     },
-                ),
-                Panel::Appearance => (
-                    appearance_panel(settings, dark_mode),
-                    Alignment::End,
-                    Padding {
-                        top: 44.0,
-                        right: 12.0,
-                        ..Padding::ZERO
-                    },
-                ),
-            };
-            screen = popover(screen, content, align, offset, Message::ClosePanel);
-        }
+                    ..Padding::ZERO
+                },
+            ),
+        };
+        screen = popover(screen, panel, align, offset, Message::ClosePanel);
 
         if has_native_traffic_lights() {
             screen
@@ -795,7 +864,7 @@ impl Reader {
         let Some(doc) = self.document() else {
             return space().height(FOOTER).into();
         };
-        let value = self.slider.unwrap_or_else(|| self.progress());
+        let value = self.slider.unwrap_or_else(|| self.progress(settings));
         let label = if let Some(preview) = self.slider {
             let at = doc.at_progress(preview);
             doc.contents_at(at)
@@ -809,10 +878,17 @@ impl Reader {
                     let left = self.current().map_or(0, |l| {
                         l.pages.len().saturating_sub(l.page_of(self.location) + 1)
                     });
+                    // A spread names both of its pages.
+                    let pages = match self.first_shown_global(settings) {
+                        Some(first) if self.spread(settings) && first + 1 < total => {
+                            format!("Pages {}–{} of {total}", first + 1, first + 2)
+                        }
+                        _ => format!("Page {} of {total}", page + 1),
+                    };
                     match left {
-                        0 => format!("Page {} of {total}", page + 1),
-                        1 => format!("Page {} of {total} · 1 page left in chapter", page + 1),
-                        n => format!("Page {} of {total} · {n} pages left in chapter", page + 1),
+                        0 => pages,
+                        1 => format!("{pages} · 1 page left in chapter"),
+                        n => format!("{pages} · {n} pages left in chapter"),
                     }
                 }
                 None => percent(value),
@@ -863,24 +939,18 @@ impl Reader {
             return centered_note("Laying out pages…", colors);
         };
         let column = layout.column;
-        let first = self.first_shown(layout, settings);
-        let page_at = |index: usize| -> Element<'_, Message> {
-            let content: Element<'_, Message> = if index < layout.pages.len() {
-                page(layout, index)
-                    .color(colors.text)
-                    .on_link(Message::Link)
-                    .into()
+        // Book-wide pages once everything is laid out; until then, this chapter's.
+        let shown: [Option<(&Arc<ChapterLayout>, usize)>; 2] =
+            if let Some(first) = self.first_shown_global(settings) {
+                [self.page_at_global(first), self.page_at_global(first + 1)]
             } else {
-                space().into()
+                let first = self.first_shown(layout, settings);
+                [first, first + 1].map(|i| (i < layout.pages.len()).then_some((layout, i)))
             };
-            container(content)
-                .width(column.width)
-                .height(column.height)
-                .into()
-        };
-        let mut pages = row![page_at(first)].align_y(Alignment::Start);
+        let page_at = |shown| page_slot(shown, column, colors);
+        let mut pages = row![page_at(shown[0])].align_y(Alignment::Start);
         if self.spread(settings) {
-            pages = pages.push(space().width(GUTTER)).push(page_at(first + 1));
+            pages = pages.push(space().width(GUTTER)).push(page_at(shown[1]));
         }
         row![
             turn_zone(Icon::ChevronLeft, colors, Message::Previous),
@@ -988,6 +1058,25 @@ impl Reader {
         .max_width(300)
         .into()
     }
+}
+
+/// One page of a spread: page `index` of a chapter layout, or blank space.
+fn page_slot(
+    shown: Option<(&Arc<ChapterLayout>, usize)>,
+    column: Size,
+    colors: Palette,
+) -> Element<'_, Message> {
+    let content: Element<'_, Message> = match shown {
+        Some((layout, index)) => page(layout, index)
+            .color(colors.text)
+            .on_link(Message::Link)
+            .into(),
+        None => space().into(),
+    };
+    container(content)
+        .width(column.width)
+        .height(column.height)
+        .into()
 }
 
 fn percent(value: f32) -> String {
@@ -1231,6 +1320,25 @@ fn appearance_panel(settings: &ReaderSettings, dark_mode: bool) -> Element<'_, M
     .into()
 }
 
+/// Opens a web or email link with the system's default app, without waiting.
+fn open_externally(url: String) {
+    std::thread::spawn(move || {
+        let mut command = if cfg!(target_os = "macos") {
+            std::process::Command::new("open")
+        } else if cfg!(windows) {
+            // `start` would treat `&` in the URL as a command separator.
+            let mut command = std::process::Command::new("rundll32");
+            command.arg("url.dll,FileProtocolHandler");
+            command
+        } else {
+            std::process::Command::new("xdg-open")
+        };
+        if let Err(e) = command.arg(&url).status() {
+            tracing::warn!(error = %e, %url, "could not open link");
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1291,6 +1399,93 @@ mod tests {
                 offset: 10
             }
         );
+    }
+
+    /// A reader showing a laid-out book whose chapters have these page counts.
+    fn laid_out(pages: &[usize]) -> (Reader, ReaderSettings) {
+        let chapters = pages
+            .iter()
+            .enumerate()
+            .map(|(i, &n)| {
+                let html = format!(
+                    "<html><body>{}</body></html>",
+                    "<p style='page-break-before: always'>Page.</p>".repeat(n)
+                );
+                folio_layout::Chapter {
+                    path: format!("c{i}.xhtml"),
+                    linear: true,
+                    content: folio_layout::content::build(
+                        &folio_layout::dom::parse(&html),
+                        &folio_layout::css::Stylesheet::default(),
+                        &|h| (h.to_owned(), None),
+                    ),
+                    heading: None,
+                }
+            })
+            .collect();
+        let doc = Arc::new(folio_layout::Book::from_chapters(chapters));
+        let settings = ReaderSettings::default();
+        let mut reader = Reader::new(sample_book());
+        reader.size = Size::new(1200.0, 800.0);
+        let column = reader.column(&settings);
+        let typography = Reader::typography(&settings);
+        reader.layouts = (0..pages.len())
+            .map(|c| Some(Arc::new(folio_layout::layout(&doc, c, &typography, column))))
+            .collect();
+        reader.document = Document::Ready(doc);
+        (reader, settings)
+    }
+
+    #[test]
+    fn spreads_pair_pages_across_sections() {
+        // A one-page title section, then a three-page chapter.
+        let (mut reader, settings) = laid_out(&[1, 3, 2]);
+        assert!(reader.spread(&settings));
+        assert_eq!(reader.layouts[1].as_ref().unwrap().pages.len(), 3);
+        let spread = |r: &Reader| {
+            let first = r.first_shown_global(&settings).unwrap();
+            let chapter = |i| r.page_at_global(i).map(|(l, p)| (l.chapter, p));
+            [chapter(first), chapter(first + 1)]
+        };
+        assert_eq!(spread(&reader), [Some((0, 0)), Some((1, 0))]);
+        assert!(reader.next(&settings));
+        assert_eq!(spread(&reader), [Some((1, 1)), Some((1, 2))]);
+        assert!(reader.next(&settings));
+        assert_eq!(spread(&reader), [Some((2, 0)), Some((2, 1))]);
+        assert!(!reader.next(&settings), "the last spread");
+        assert!(reader.previous(&settings));
+        assert!(reader.previous(&settings));
+        assert_eq!(spread(&reader), [Some((0, 0)), Some((1, 0))]);
+        assert!(!reader.previous(&settings), "the first spread");
+    }
+
+    #[test]
+    fn the_last_page_is_all_the_way() {
+        let (mut reader, settings) = laid_out(&[2, 3]);
+        assert!(reader.progress(&settings) < 0.5);
+        while reader.next(&settings) {}
+        // The last spread shows the last page on the left: 100%, not 80%.
+        assert!((reader.progress(&settings) - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn large_text_gets_one_page() {
+        let mut reader = Reader::new(sample_book());
+        let mut settings = ReaderSettings::default();
+        reader.size = Size::new(1100.0, 780.0);
+        assert!(
+            reader.spread(&settings),
+            "the default window at the default size"
+        );
+        settings.font_size = *ReaderSettings::FONT_SIZES.end();
+        assert!(!reader.spread(&settings), "lines would be ~20 characters");
+        reader.size = Size::new(2400.0, 1200.0);
+        assert!(
+            !reader.spread(&settings),
+            "columns never grow past the maximum width"
+        );
+        settings.font_size = 24.0;
+        assert!(reader.spread(&settings));
     }
 
     fn sample_book() -> Book {

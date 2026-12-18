@@ -56,9 +56,14 @@ fn draggable<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Messag
         .into()
 }
 
-fn cover(book: &Book, width: f32, height: f32) -> Element<'_, Message> {
+fn cover<'a>(
+    sizes: &std::collections::HashMap<std::path::PathBuf, (u32, u32)>,
+    book: &'a Book,
+    width: f32,
+    height: f32,
+) -> Element<'a, Message> {
     match &book.cover {
-        Some(path) => cover_image(path, width, height),
+        Some(path) => cover_image(path, width, height, sizes.get(path).copied()),
         None => placeholder_cover(&book.title, book.author_line(), width, height),
     }
 }
@@ -108,29 +113,34 @@ impl Folio {
         let mut screen: Element<'_, Message> =
             row![self.sidebar(), separator(true), self.content()].into();
 
-        if let Some(menu) = self.menu {
-            let right = if menu == Menu::Sort { 60.0 } else { 22.0 };
-            screen = pull_down(
-                screen,
-                self.menu_view(menu),
-                Padding {
-                    top: 44.0,
-                    right,
-                    bottom: 0.0,
-                    left: 0.0,
-                },
-                Message::Dismiss,
-            );
-        }
-        if let Some(sheet) = &self.sheet {
-            screen = modal(screen, self.sheet_view(sheet), Message::Dismiss);
-        }
-        if self.file_hover {
-            screen = drop_target(screen);
-        }
-        if let Some((_, message)) = &self.toast {
-            screen = toast(screen, message);
-        }
+        // Every layer is always present, shown or not, so the library keeps its
+        // scroll position while menus, sheets and toasts come and go.
+        let right = if self.menu == Some(Menu::Sort) {
+            60.0
+        } else {
+            22.0
+        };
+        screen = pull_down(
+            screen,
+            self.menu.map(|menu| self.menu_view(menu)),
+            Padding {
+                top: 44.0,
+                right,
+                bottom: 0.0,
+                left: 0.0,
+            },
+            Message::Dismiss,
+        );
+        screen = modal(
+            screen,
+            self.sheet.as_ref().map(|sheet| self.sheet_view(sheet)),
+            Message::Dismiss,
+        );
+        screen = drop_target(screen, self.file_hover);
+        screen = toast(
+            screen,
+            self.toast.as_ref().map(|(_, message)| message.as_str()),
+        );
 
         if has_native_traffic_lights() {
             screen
@@ -285,7 +295,7 @@ impl Folio {
 
         match (self.section, self.settings.view) {
             (Section::Home, _) => self.home(),
-            (_, LibraryView::Grid) => Self::grid(&self.books),
+            (_, LibraryView::Grid) => self.grid(&self.books),
             (_, LibraryView::List) => self.list(),
         }
     }
@@ -296,20 +306,20 @@ impl Folio {
         if !self.continue_reading.is_empty() {
             shelves = shelves
                 .push(container(heading("Continue Reading", text_size::TITLE)).padding([0, 24]))
-                .push(Self::shelf(&self.continue_reading));
+                .push(self.shelf(&self.continue_reading));
         }
         shelves = shelves
             .push(container(heading("Recently Added", text_size::TITLE)).padding([0, 24]))
-            .push(Self::shelf(recent));
+            .push(self.shelf(recent));
         scrollable(shelves).height(Length::Fill).into()
     }
 
-    fn grid(books: &[Book]) -> Element<'_, Message> {
-        scrollable(Self::shelf(books)).height(Length::Fill).into()
+    fn grid<'a>(&'a self, books: &'a [Book]) -> Element<'a, Message> {
+        scrollable(self.shelf(books)).height(Length::Fill).into()
     }
 
     /// Wrapping rows of book tiles.
-    fn shelf(books: &[Book]) -> Element<'_, Message> {
+    fn shelf<'a>(&'a self, books: &'a [Book]) -> Element<'a, Message> {
         let tiles = books.iter().map(|book| {
             let progress = if book.is_finished() {
                 Some(1.0)
@@ -317,7 +327,12 @@ impl Folio {
                 book.progress
             };
             mouse_area(book_tile(
-                cover(book, metrics::COVER_WIDTH, metrics::COVER_HEIGHT),
+                cover(
+                    &self.cover_sizes,
+                    book,
+                    metrics::COVER_WIDTH,
+                    metrics::COVER_HEIGHT,
+                ),
                 &book.title,
                 book.author_line(),
                 progress,
@@ -357,7 +372,7 @@ impl Folio {
             let selected =
                 matches!(&self.sheet, Some(Sheet::Info { book: b, .. }) if b.id == book.id);
             mouse_area(book_row(
-                cover(book, 28.0, 42.0),
+                cover(&self.cover_sizes, book, 28.0, 42.0),
                 &book.title,
                 book.author_line(),
                 kind_label(book.kind),
@@ -489,7 +504,11 @@ impl Folio {
         };
 
         column![
-            row![cover(book, 100.0, 150.0), facts.width(Length::Fill)].spacing(18),
+            row![
+                cover(&self.cover_sizes, book, 100.0, 150.0),
+                facts.width(Length::Fill)
+            ]
+            .spacing(18),
             separator(false),
             column![
                 check("Want to Read", book.want_to_read, Message::SetWantToRead),

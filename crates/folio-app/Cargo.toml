@@ -16,6 +16,7 @@ path = "src/main.rs"
 folio-aqua.workspace = true
 folio-core.workspace = true
 folio-layout.workspace = true
+image.workspace = true
 notify.workspace = true
 rfd.workspace = true
 time.workspace = true
