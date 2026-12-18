@@ -5,7 +5,7 @@
 
 | | |
 |---|---|
-| **Status** | Approved 2026-12-17 — 0.6.0 text selection and image zoom released; next: 0.7.0 Annotations & Home |
+| **Status** | Approved 2026-12-17 — 0.7.0 Annotations & Home released; next: 0.8.0 PDF |
 | **License** | MIT |
 | **Versioning** | Semantic Versioning 2.0.0 |
 | **Commits** | Conventional Commits 1.0.0 |

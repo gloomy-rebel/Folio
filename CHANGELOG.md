@@ -4,6 +4,28 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-18
+
+### Added
+
+- **app:** highlights in five colours, underlines and notes, from a small bar next to selected text or the right-click menu; click marked text to change or remove it
+- **app:** bookmarks (⌘D / Ctrl D) with a ribbon next to the page
+- **app:** the side panel lists contents, bookmarks and notes; ⌘Z / Ctrl Z brings back what was removed
+- **app:** search in the book (⌘F / Ctrl F) with context, ignoring case, accents and the style of quotes; ⌘G and ⇧⌘G step through the matches
+- **app:** export notes as Markdown or JSON, also offered before removing a book
+- **app:** Home shows today's reading time against a daily goal, streaks, and books finished this year
+- **core:** the library is backed up before its database is upgraded
+- **layout:** passages are found again by their text if their position in the book changes
+
+### Changed
+
+- **app:** reaching the end of a book marks it as finished, also in scrolling view; books already read to the end are marked when the library is upgraded
+- **app:** a book read to the end and then marked unread no longer shows as finished on its cover
+
+### Fixed
+
+- **app:** stopping in the gap after a section in continuous scrolling saved the start of that section as the reading position
+
 ## [0.6.0] - 2026-12-18
 
 ### Added

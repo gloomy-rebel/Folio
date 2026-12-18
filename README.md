@@ -26,8 +26,8 @@ The calm, familiar feel of macOS Books — on macOS, Windows and Linux. Written 
 
 > [!NOTE]
 > Folio is in **early development**. It has a library and an EPUB reader with paged,
-> section-by-section and continuous scrolling views, two-page spreads, themes, typography
-> and a table of contents. On macOS you can [build Folio.app](#build-a-macos-app) yourself. The features below describe the 1.0 target; see the
+> section-by-section and continuous scrolling views, two-page spreads, themes, typography,
+> highlights, notes, bookmarks, search and reading goals. On macOS you can [build Folio.app](#build-a-macos-app) yourself. The features below describe the 1.0 target; see the
 > [roadmap](#roadmap) for what ships when.
 
 ## Why Folio?
@@ -81,7 +81,7 @@ cover art get a generated one, like <i>The Odyssey</i> below.</sub>
     <td width="50%"><img src="docs/screenshots/library-list.png" alt="The library as a list with covers, authors, kind and reading status"></td>
   </tr>
   <tr>
-    <td align="center"><b>Home</b> — pick up where you left off</td>
+    <td align="center"><b>Home</b> — goals, streaks, and where you left off</td>
     <td align="center"><b>List view</b> — title, author, kind and progress at a glance</td>
   </tr>
   <tr>
@@ -132,6 +132,19 @@ cover art get a generated one, like <i>The Odyssey</i> below.</sub>
   <tr>
     <td align="center"><b>Paper</b> theme, paged</td>
     <td align="center"><b>Scrolling view</b> — one continuous column</td>
+  </tr>
+</table>
+
+### Notes, search and goals
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/notes.png" alt="Highlights in several colours with the Notes panel open"></td>
+    <td width="50%"><img src="docs/screenshots/book-search.png" alt="Search results with context next to the matches on the page"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Notes</b> — highlights, underlines, notes and bookmarks</td>
+    <td align="center"><b>Search</b> in the book, ignoring case and accents</td>
   </tr>
 </table>
 
@@ -202,6 +215,10 @@ first time; open it from the context menu (**Open**) or allow it under
 | Windows | `%APPDATA%\Folio\data` | `%APPDATA%\Folio\config` |
 | Linux | `~/.local/share/folio` | `~/.config/folio` |
 
+Notes and reading time are stored in the library database and never leave your computer.
+Before a new version changes the database, Folio saves a copy next to it
+(`library.backup-….sqlite3`).
+
 ## Usage
 
 Add books with the **+** button, by dropping files or folders on the window, or by
@@ -230,6 +247,12 @@ Shift-click extends the selection, also after turning the page. Copied text keep
 paragraphs, list markers and code indentation. Click an image to enlarge it: scroll or
 double-click to zoom, drag to move around, and press <kbd>Esc</kbd> to close.
 
+A small bar next to selected text highlights it in five colours, underlines it or adds a
+note. Click a highlight to change or remove it. The panel with the table of contents also
+lists bookmarks and notes, and exports them as Markdown or JSON. Home shows today's
+reading time, your streak and the books you finished this year; **Goals…** changes the
+daily and yearly goals or hides them.
+
 | Action | macOS | Windows / Linux |
 |---|---|---|
 | Next / previous page | <kbd>→</kbd> / <kbd>←</kbd>, <kbd>Space</kbd> / <kbd>⇧</kbd> <kbd>Space</kbd> | <kbd>→</kbd> / <kbd>←</kbd>, <kbd>Space</kbd> / <kbd>Shift</kbd> <kbd>Space</kbd> |
@@ -237,6 +260,10 @@ double-click to zoom, drag to move around, and press <kbd>Esc</kbd> to close.
 | Scroll a little (scrolling view) | <kbd>↓</kbd> / <kbd>↑</kbd> | <kbd>↓</kbd> / <kbd>↑</kbd> |
 | Next / previous section (scrolling view) | <kbd>→</kbd> / <kbd>←</kbd> | <kbd>→</kbd> / <kbd>←</kbd> |
 | Bigger / smaller text | <kbd>⌘</kbd> <kbd>+</kbd> / <kbd>⌘</kbd> <kbd>−</kbd> | <kbd>Ctrl</kbd> <kbd>+</kbd> / <kbd>Ctrl</kbd> <kbd>−</kbd> |
+| Search in the book | <kbd>⌘</kbd> <kbd>F</kbd> | <kbd>Ctrl</kbd> <kbd>F</kbd> |
+| Next / previous result | <kbd>⌘</kbd> <kbd>G</kbd> / <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>G</kbd> | <kbd>Ctrl</kbd> <kbd>G</kbd> / <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>G</kbd> |
+| Add / remove a bookmark | <kbd>⌘</kbd> <kbd>D</kbd> | <kbd>Ctrl</kbd> <kbd>D</kbd> |
+| Undo removing a note or bookmark | <kbd>⌘</kbd> <kbd>Z</kbd> | <kbd>Ctrl</kbd> <kbd>Z</kbd> |
 | Copy selected text | <kbd>⌘</kbd> <kbd>C</kbd> or right-click | <kbd>Ctrl</kbd> <kbd>C</kbd> or right-click |
 | Select the whole section | <kbd>⌘</kbd> <kbd>A</kbd> | <kbd>Ctrl</kbd> <kbd>A</kbd> |
 | Zoom an enlarged image / fit it | <kbd>+</kbd> / <kbd>−</kbd>, <kbd>0</kbd> | <kbd>+</kbd> / <kbd>−</kbd>, <kbd>0</kbd> |
