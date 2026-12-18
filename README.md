@@ -26,8 +26,8 @@ The calm, familiar feel of macOS Books — on macOS, Windows and Linux. Written 
 
 > [!NOTE]
 > Folio is in **early development**. It has a library and an EPUB reader with paged,
-> section-by-section and continuous scrolling views, two-page spreads, themes, typography,
-> highlights, notes, bookmarks, search and reading goals. On macOS you can [build Folio.app](#build-a-macos-app) yourself. The features below describe the 1.0 target; see the
+> section-by-section and continuous scrolling views, two-page spreads, themes and typography,
+> a PDF viewer, highlights, notes, bookmarks, search and reading goals. On macOS you can [build Folio.app](#build-a-macos-app) yourself. The features below describe the 1.0 target; see the
 > [roadmap](#roadmap) for what ships when.
 
 ## Why Folio?
@@ -59,7 +59,8 @@ The calm, familiar feel of macOS Books — on macOS, Windows and Linux. Written 
 
 ### 🎧 Audiobooks & PDFs
 - M4B, MP3, FLAC and Ogg audiobooks with chapters, playback speed and sleep timer
-- PDF viewing with thumbnails, outline, search and highlights
+- PDFs as continuous, single or two pages, sharp at every zoom, with thumbnails, outline and links
+- The same highlights, notes, bookmarks and search in PDFs as in books; the files are never changed
 
 ### 🏠 Home
 - Continue Reading, Recently Added, daily reading goals and streaks
@@ -148,12 +149,25 @@ cover art get a generated one, like <i>The Odyssey</i> below.</sub>
   </tr>
 </table>
 
+### PDFs
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/pdf-pages.png" alt="A PDF with the side panel showing thumbnails of its pages"></td>
+    <td width="50%"><img src="docs/screenshots/pdf-spread.png" alt="Two PDF pages side by side with a highlight, a bookmark and the view settings open"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Thumbnails</b> and outline in the side panel</td>
+    <td align="center"><b>Two pages</b> with highlights, bookmarks and zoom</td>
+  </tr>
+</table>
+
 ## Supported formats
 
 | Format | Read | Annotate | Notes |
 |---|:---:|:---:|---|
 | EPUB 2 / 3 | ✅ | ✅ | DRM-free only |
-| PDF | ✅ | ✅ | via PDFium |
+| PDF | ✅ | ✅ | via PDFium, also password-protected; scans without text can be read and bookmarked only |
 | M4B / MP3 / FLAC / Ogg | ✅ | 🔖 bookmarks | audiobooks |
 | CBZ, TXT | 🗓️ | — | planned for 0.10 |
 
@@ -182,6 +196,18 @@ cd folio
 cargo run --release -p folio-app
 ```
 
+PDFs are drawn by [PDFium](https://pdfium.googlesource.com/pdfium/), which is fetched
+separately. Without it, everything but PDFs works:
+
+```bash
+cargo xtask pdfium
+```
+
+This downloads one fixed build from
+[pdfium-binaries](https://github.com/bblanchon/pdfium-binaries), checks it against a known
+SHA-256 fingerprint and puts it in `target/pdfium`. To use another copy, set `FOLIO_PDFIUM`
+to the path of the library.
+
 To try Folio without touching your real library, point it at a scratch folder:
 
 ```bash
@@ -196,7 +222,8 @@ To build `Folio.app`, which you can double-click, drag to Applications and keep 
 cargo xtask bundle
 ```
 
-The app is written to `target/bundle/macos/Folio.app`. Options:
+The app is written to `target/bundle/macos/Folio.app`, with PDFium inside. Folio runs on
+macOS 12 and later; PDFs need macOS 13, as PDFium does. Options:
 
 | Option | Effect |
 |---|---|
@@ -253,6 +280,12 @@ lists bookmarks and notes, and exports them as Markdown or JSON. Home shows toda
 reading time, your streak and the books you finished this year; **Goals…** changes the
 daily and yearly goals or hides them.
 
+PDFs open the same way. Scroll through all pages, or choose single or two pages under
+**Aa**; hold <kbd>⌘</kbd> (<kbd>Ctrl</kbd>) and scroll to zoom around the pointer. The side
+panel adds thumbnails of all pages. Highlights and notes in PDFs stay in Folio's library:
+the files are never changed. Folio asks for the password of a locked PDF each time and does
+not store it.
+
 | Action | macOS | Windows / Linux |
 |---|---|---|
 | Next / previous page | <kbd>→</kbd> / <kbd>←</kbd>, <kbd>Space</kbd> / <kbd>⇧</kbd> <kbd>Space</kbd> | <kbd>→</kbd> / <kbd>←</kbd>, <kbd>Space</kbd> / <kbd>Shift</kbd> <kbd>Space</kbd> |
@@ -260,6 +293,8 @@ daily and yearly goals or hides them.
 | Scroll a little (scrolling view) | <kbd>↓</kbd> / <kbd>↑</kbd> | <kbd>↓</kbd> / <kbd>↑</kbd> |
 | Next / previous section (scrolling view) | <kbd>→</kbd> / <kbd>←</kbd> | <kbd>→</kbd> / <kbd>←</kbd> |
 | Bigger / smaller text | <kbd>⌘</kbd> <kbd>+</kbd> / <kbd>⌘</kbd> <kbd>−</kbd> | <kbd>Ctrl</kbd> <kbd>+</kbd> / <kbd>Ctrl</kbd> <kbd>−</kbd> |
+| Zoom a PDF in / out | <kbd>⌘</kbd> <kbd>+</kbd> / <kbd>⌘</kbd> <kbd>−</kbd> | <kbd>Ctrl</kbd> <kbd>+</kbd> / <kbd>Ctrl</kbd> <kbd>−</kbd> |
+| PDF at 100% / fit the page | <kbd>⌘</kbd> <kbd>0</kbd> / <kbd>⌘</kbd> <kbd>9</kbd> | <kbd>Ctrl</kbd> <kbd>0</kbd> / <kbd>Ctrl</kbd> <kbd>9</kbd> |
 | Search in the book | <kbd>⌘</kbd> <kbd>F</kbd> | <kbd>Ctrl</kbd> <kbd>F</kbd> |
 | Next / previous result | <kbd>⌘</kbd> <kbd>G</kbd> / <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>G</kbd> | <kbd>Ctrl</kbd> <kbd>G</kbd> / <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>G</kbd> |
 | Add / remove a bookmark | <kbd>⌘</kbd> <kbd>D</kbd> | <kbd>Ctrl</kbd> <kbd>D</kbd> |
@@ -329,6 +364,7 @@ Releases follow [Semantic Versioning](https://semver.org); the changelog is gene
 
 Folio is released under the [MIT License](LICENSE).
 Bundled fonts are licensed under the SIL Open Font License 1.1.
+PDFium is licensed under the BSD 3-Clause and Apache 2.0 licenses; its notices are included in the app.
 
 ---
 
