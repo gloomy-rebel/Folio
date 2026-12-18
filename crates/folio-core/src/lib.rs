@@ -16,4 +16,6 @@ pub use annotations::{Annotation, AnnotationId, MarkColor, MarkKind};
 pub use db::{DbError, Library, ReadingStats};
 pub use model::{Book, BookId, Collection, CollectionId, Filter, Kind, Sort};
 pub use paths::AppPaths;
-pub use settings::{Goals, LibraryView, ReaderSettings, ReaderTheme, ReadingMode, Settings};
+pub use settings::{
+    Goals, LibraryView, PdfLayout, ReaderSettings, ReaderTheme, ReadingMode, Settings,
+};

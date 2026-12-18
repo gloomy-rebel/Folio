@@ -381,6 +381,34 @@ impl Library {
         Ok(books)
     }
 
+    /// PDFs without a cover: added before Folio could read them, or locked.
+    pub fn undescribed_pdfs(&self) -> Result<Vec<Book>, DbError> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {BOOK_COLUMNS} FROM books b WHERE b.kind = 'pdf' AND b.cover IS NULL"
+        ))?;
+        let books = stmt
+            .query_map([], book_from_row)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(books)
+    }
+
+    /// Stores a book's title, authors and cover.
+    pub fn set_description(&self, book: &Book) -> Result<(), DbError> {
+        self.conn.execute(
+            "UPDATE books SET title = ?2, sort_title = ?3, authors = ?4, sort_author = ?5, cover = ?6
+             WHERE id = ?1",
+            params![
+                book.id.0.to_string(),
+                book.title,
+                sort_title(&book.title),
+                book.authors.join(AUTHOR_SEPARATOR),
+                sort_author(&book.authors),
+                book.cover.as_ref().map(|c| c.to_string_lossy().into_owned()),
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Marks or unmarks a book as "Want to Read".
     pub fn set_want_to_read(&self, id: BookId, value: bool) -> Result<(), DbError> {
         self.conn.execute(
@@ -869,6 +897,31 @@ mod tests {
             .reading_stats(local(&lib, "2026-03-31 23:00:00"))
             .unwrap();
         assert_eq!((stats.streak, stats.longest_streak), (8, 8));
+    }
+
+    #[test]
+    fn pdfs_are_described_later() {
+        let lib = sample();
+        let mut pdf = book("scan0042", "", Kind::Pdf);
+        pdf.authors.clear();
+        lib.insert(&pdf).unwrap();
+        let waiting = lib.undescribed_pdfs().unwrap();
+        assert!(waiting.iter().any(|b| b.id == pdf.id));
+        assert!(waiting.iter().all(|b| b.kind == Kind::Pdf));
+        pdf.title = "The Annual Report".into();
+        pdf.authors = vec!["Ann Author".into()];
+        pdf.cover = Some("/covers/r.jpg".into());
+        lib.set_description(&pdf).unwrap();
+        assert!(
+            !lib.undescribed_pdfs()
+                .unwrap()
+                .iter()
+                .any(|b| b.id == pdf.id)
+        );
+        assert_eq!(lib.book(pdf.id).unwrap().unwrap(), pdf);
+        // Search finds the new title.
+        let found = lib.books(Filter::All, Sort::Title, "annual").unwrap();
+        assert_eq!(titles(&found), ["The Annual Report"]);
     }
 
     #[test]

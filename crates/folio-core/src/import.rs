@@ -151,14 +151,7 @@ fn import_one(path: &Path, hash: String, paths: &AppPaths, copy: bool) -> Result
         std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
     };
 
-    let cover = metadata.cover.as_deref().and_then(|bytes| {
-        let thumb = folio_formats::cover::thumbnail(bytes)
-            .inspect_err(|e| tracing::info!(path = %path.display(), error = %e, "cover skipped"))
-            .ok()?;
-        let dest = paths.covers_dir().join(format!("{}.jpg", id.0));
-        std::fs::write(&dest, thumb).ok()?;
-        Some(dest)
-    });
+    let cover = store_cover(id, metadata.cover.as_deref(), path, paths);
 
     Ok(Book {
         id,
@@ -179,6 +172,32 @@ fn import_one(path: &Path, hash: String, paths: &AppPaths, copy: bool) -> Result
         progress: None,
         location: None,
     })
+}
+
+/// Writes a cover thumbnail and returns its path.
+fn store_cover(id: BookId, cover: Option<&[u8]>, path: &Path, paths: &AppPaths) -> Option<PathBuf> {
+    let thumb = folio_formats::cover::thumbnail(cover?)
+        .inspect_err(|e| tracing::info!(path = %path.display(), error = %e, "cover skipped"))
+        .ok()?;
+    let dest = paths.covers_dir().join(format!("{}.jpg", id.0));
+    std::fs::write(&dest, thumb).ok()?;
+    Some(dest)
+}
+
+/// Reads title, authors and cover of a book that is already in the library. `None` if
+/// that is still not possible, such as for a locked PDF.
+pub fn describe(mut book: Book, paths: &AppPaths) -> Option<Book> {
+    let metadata = folio_formats::read_metadata(&book.path)
+        .inspect_err(|e| tracing::info!(book = %book.title, error = %e, "not described"))
+        .ok()?;
+    book.cover = store_cover(book.id, metadata.cover.as_deref(), &book.path, paths);
+    if let Some(title) = metadata.title {
+        book.title = title;
+    }
+    if !metadata.authors.is_empty() {
+        book.authors = metadata.authors;
+    }
+    Some(book)
 }
 
 /// Deletes the files Folio owns for a removed book: its cover and, if it was

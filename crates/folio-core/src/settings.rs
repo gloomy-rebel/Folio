@@ -71,6 +71,19 @@ pub enum ReadingMode {
     Scroll,
 }
 
+/// How the pages of a PDF are arranged.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PdfLayout {
+    /// All pages below each other.
+    #[default]
+    Continuous,
+    /// One page at a time.
+    Single,
+    /// Two pages side by side, the first one on its own like a cover.
+    Double,
+}
+
 /// Reader typography and layout preferences.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -96,6 +109,8 @@ pub struct ReaderSettings {
     /// Let the text column fill the window instead of stopping at a comfortable
     /// reading width.
     pub fit_width: bool,
+    /// Arrangement of PDF pages.
+    pub pdf_layout: PdfLayout,
 }
 
 impl ReaderSettings {
@@ -115,6 +130,7 @@ impl Default for ReaderSettings {
             two_pages: true,
             continuous: true,
             fit_width: false,
+            pdf_layout: PdfLayout::default(),
         }
     }
 }
@@ -259,6 +275,7 @@ mod tests {
         // Settings saved before continuous scrolling existed turn it on.
         assert!(partial.reader.continuous);
         assert!(!partial.reader.fit_width);
+        assert_eq!(partial.reader.pdf_layout, PdfLayout::Continuous);
         assert_eq!(partial.goals, Goals::default());
         assert!(partial.copy_to_library);
     }
