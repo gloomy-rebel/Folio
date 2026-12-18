@@ -119,8 +119,28 @@ impl Book {
         self.chapters.get(at.chapter)?.content.blocks.get(at.block)
     }
 
-    /// The start and end of the block at `at`.
+    /// The start and end of the block at `at`, or of the line where lines are kept as
+    /// they are.
     pub fn block_range(&self, at: Locator) -> (Locator, Locator) {
+        if let Some(block) = self.block(at)
+            && let BlockKind::Text {
+                preformatted: true, ..
+            } = block.kind
+        {
+            let text = block.text();
+            let before = slice(&text, 0, at.offset);
+            let start = before.rfind('\n').map_or(0, |i| i + 1);
+            let end = text[before.len()..]
+                .find('\n')
+                .map_or(text.len(), |i| before.len() + i);
+            return (
+                Locator {
+                    offset: start,
+                    ..at
+                },
+                Locator { offset: end, ..at },
+            );
+        }
         let len = self.block(at).map_or(0, Block::len);
         (Locator { offset: 0, ..at }, Locator { offset: len, ..at })
     }
@@ -205,6 +225,9 @@ impl Book {
                 };
                 let text = block.text();
                 let text = slice(&text, from, to);
+                if text.is_empty() {
+                    continue;
+                }
                 if let Some(previous) = previous {
                     let together = (previous.background && block.background)
                         || (previous.marker.is_some() && block.marker.is_some());
@@ -350,6 +373,27 @@ mod tests {
         assert_eq!(word(end), "!");
         let (a, b) = book.block_range(at(0, 0, 4));
         assert_eq!(book.text_between(a, b), "I don’t know, café_1!");
+    }
+
+    #[test]
+    fn fixed_pages_work_like_chapters() {
+        let mut book = Book::paged("Doc".into(), 3, Vec::new());
+        book.set_page_text(0, "First line\nsecond li\u{ad}ne".into());
+        book.set_page_text(2, "Last page".into());
+        let (a, b) = book.block_range(at(0, 0, 14));
+        assert_eq!(book.text_between(a, b), "second line");
+        let (a, b) = book.word_range(at(0, 0, 2));
+        assert_eq!(book.text_between(a, b), "First");
+        assert_eq!(
+            book.text_between(at(0, 0, 11), at(2, 0, 4)),
+            "second line\n\nLast"
+        );
+        // Lines and split words do not get in the way of searching.
+        let found = book.search("line second line", 5);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].start, at(0, 0, 6));
+        assert!(!found[0].text.contains('\n'), "results are single lines");
+        assert_eq!(book.search("page", 5)[0].start, at(2, 0, 5));
     }
 
     #[test]

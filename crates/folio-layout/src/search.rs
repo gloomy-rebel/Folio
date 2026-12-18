@@ -150,9 +150,9 @@ impl Book {
                     found.push(Match {
                         start: at(start),
                         end: at(end),
-                        before: tail(&text[..start], BEFORE),
-                        text: text[start..end].to_owned(),
-                        after: head(&text[end..], AFTER),
+                        before: tail(&text[..start], BEFORE).replace('\n', " "),
+                        text: text[start..end].replace('\n', " "),
+                        after: head(&text[end..], AFTER).replace('\n', " "),
                     });
                     if found.len() == limit {
                         return found;

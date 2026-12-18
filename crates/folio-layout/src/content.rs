@@ -187,6 +187,31 @@ pub struct Block {
 }
 
 impl Block {
+    /// The text of a fixed page, with its line breaks.
+    pub fn page(text: String) -> Self {
+        Self {
+            kind: BlockKind::Text {
+                runs: vec![Run {
+                    text,
+                    style: RunStyle::default(),
+                }],
+                align: Align::Start,
+                indent: 0.0,
+                size: 1.0,
+                preformatted: true,
+                heading: false,
+            },
+            margin_top: 0.0,
+            margin_bottom: 0.0,
+            margin_left: 0.0,
+            margin_right: 0.0,
+            page_break_before: false,
+            marker: None,
+            background: false,
+            padding: [0.0; 4],
+        }
+    }
+
     /// The block's text (empty for images and rules).
     pub fn text(&self) -> String {
         match &self.kind {

@@ -9,7 +9,7 @@ use std::str::FromStr;
 use folio_formats::epub::{self, Archive};
 use iced::advanced::image;
 
-use crate::content::{self, BlockKind, Content, Link};
+use crate::content::{self, Block, BlockKind, Content, Link};
 use crate::css::Stylesheet;
 use crate::dom::{self, Element};
 
@@ -123,6 +123,8 @@ pub struct Book {
     pub pictures: HashMap<String, Picture>,
     /// Whether pages progress right to left.
     pub right_to_left: bool,
+    /// Whether chapters are the fixed pages of a document such as a PDF.
+    pub paged: bool,
     /// Cumulative chapter lengths, for progress.
     offsets: Vec<usize>,
 }
@@ -180,6 +182,7 @@ impl Book {
             contents: Vec::new(),
             pictures,
             right_to_left: package.right_to_left,
+            paged: false,
             offsets: Vec::new(),
         };
         book.offsets = std::iter::once(0)
@@ -231,7 +234,37 @@ impl Book {
             contents: Vec::new(),
             pictures: HashMap::new(),
             right_to_left: false,
+            paged: false,
             offsets,
+        }
+    }
+
+    /// A document of `pages` fixed pages. Each is a chapter with one block, whose text
+    /// is set when it is known: text selection, search and notes work as in any book.
+    pub fn paged(title: String, pages: usize, contents: Vec<Contents>) -> Self {
+        let mut book = Self::from_chapters(
+            (0..pages)
+                .map(|page| Chapter {
+                    path: format!("page-{page}"),
+                    linear: true,
+                    content: Content {
+                        blocks: vec![Block::page(String::new())],
+                        ..Content::default()
+                    },
+                    heading: None,
+                })
+                .collect(),
+        );
+        book.title = Some(title);
+        book.contents = contents;
+        book.paged = true;
+        book
+    }
+
+    /// Sets the text of a page.
+    pub fn set_page_text(&mut self, page: usize, text: String) {
+        if let Some(chapter) = self.chapters.get_mut(page) {
+            chapter.content.blocks = vec![Block::page(text)];
         }
     }
 
