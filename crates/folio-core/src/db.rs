@@ -8,6 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::annotations::{Annotation, AnnotationId, MarkColor, MarkKind};
 use crate::model::{
     Book, BookId, Collection, CollectionId, Filter, Kind, Sort, sort_author, sort_title,
 };
@@ -83,6 +84,35 @@ END;
 ",
     // 0.3.0: reading position.
     r"ALTER TABLE books ADD COLUMN location TEXT;",
+    // 0.7.0: annotations and reading time.
+    r"
+CREATE TABLE annotations (
+    id          TEXT PRIMARY KEY,
+    book_id     TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    kind        TEXT NOT NULL,
+    color       TEXT NOT NULL,
+    start_at    TEXT NOT NULL,
+    end_at      TEXT NOT NULL,
+    text        TEXT NOT NULL,
+    anchor      TEXT NOT NULL,
+    note        TEXT NOT NULL DEFAULT '',
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL
+);
+CREATE INDEX annotations_book ON annotations(book_id);
+
+CREATE TABLE reading_sessions (
+    id          INTEGER PRIMARY KEY,
+    book_id     TEXT REFERENCES books(id) ON DELETE SET NULL,
+    started_at  INTEGER NOT NULL,
+    ended_at    INTEGER NOT NULL,
+    seconds     INTEGER NOT NULL
+);
+CREATE INDEX reading_sessions_start ON reading_sessions(started_at);
+
+-- Reaching the last page now finishes a book; catch up on those read before.
+UPDATE books SET finished_at = last_opened_at WHERE progress >= 1.0 AND finished_at IS NULL;
+",
 ];
 
 /// Separator for multiple authors in the `authors` column.
@@ -145,6 +175,61 @@ fn fts_query(input: &str) -> Option<String> {
     (!terms.is_empty()).then(|| terms.join(" "))
 }
 
+/// Reading time and goals at a moment.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReadingStats {
+    /// Seconds read today (local time).
+    pub today_seconds: u64,
+    /// Days in a row with reading, up to today, or up to yesterday while today
+    /// has none yet.
+    pub streak: u32,
+    /// The longest such run ever.
+    pub longest_streak: u32,
+    /// Books finished this year (local time).
+    pub finished_this_year: u32,
+}
+
+/// A day counts towards a streak from this much reading.
+const STREAK_SECONDS: i64 = 60;
+
+/// The local calendar day of a Unix timestamp, as a running day number.
+const DAY: &str = "CAST(julianday(date(?, 'unixepoch', 'localtime')) + 0.5 AS INTEGER)";
+
+/// Current and longest runs of consecutive days. `days` are ascending.
+fn streaks(days: &[i64], today: i64) -> (u32, u32) {
+    let (mut run, mut longest, mut previous) = (0, 0, None);
+    for &day in days.iter().filter(|d| **d <= today) {
+        run = if previous == Some(day - 1) {
+            run + 1
+        } else {
+            1
+        };
+        longest = longest.max(run);
+        previous = Some(day);
+    }
+    let current = if previous.is_some_and(|day| day >= today - 1) {
+        run
+    } else {
+        0
+    };
+    (current, longest)
+}
+
+/// Copies the library at `path` aside before a newer Folio changes its tables.
+/// Does nothing for a new or current library.
+fn back_up(conn: &Connection, path: &Path) -> Result<(), DbError> {
+    let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version < 1 || version >= i64::try_from(MIGRATIONS.len()).unwrap_or(i64::MAX) {
+        return Ok(());
+    }
+    let backup = path.with_extension(format!("backup-{version}.sqlite3"));
+    // Left by an upgrade that did not complete: the library is still the original.
+    let _ = std::fs::remove_file(&backup);
+    conn.execute("VACUUM INTO ?1", [backup.to_string_lossy()])?;
+    tracing::info!(backup = %backup.display(), "library backed up before upgrading");
+    Ok(())
+}
+
 /// The Folio library database.
 #[derive(Debug)]
 pub struct Library {
@@ -154,7 +239,9 @@ pub struct Library {
 impl Library {
     /// Opens (creating and migrating if needed) the library at `path`.
     pub fn open(path: &Path) -> Result<Self, DbError> {
-        Self::init(Connection::open(path)?)
+        let conn = Connection::open(path)?;
+        back_up(&conn, path)?;
+        Self::init(conn)
     }
 
     /// An in-memory library, for tests.
@@ -334,6 +421,131 @@ impl Library {
             ],
         )?;
         Ok(())
+    }
+
+    /// A book's annotations, oldest first.
+    pub fn annotations(&self, book: BookId) -> Result<Vec<Annotation>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, kind, color, start_at, end_at, text, anchor, note, created_at
+             FROM annotations WHERE book_id = ?1 ORDER BY created_at, rowid",
+        )?;
+        let found = stmt
+            .query_map([book.0.to_string()], |row| {
+                Ok(Annotation {
+                    id: AnnotationId(uuid_col(row, 0)?),
+                    kind: MarkKind::parse(&row.get::<_, String>(1)?),
+                    color: MarkColor::parse(&row.get::<_, String>(2)?),
+                    start: row.get(3)?,
+                    end: row.get(4)?,
+                    text: row.get(5)?,
+                    anchor: row.get(6)?,
+                    note: row.get(7)?,
+                    created_at: from_ts(row.get(8)?),
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(found)
+    }
+
+    /// Adds an annotation, or replaces the one with the same id.
+    pub fn save_annotation(&self, book: BookId, a: &Annotation) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT INTO annotations
+                (id, book_id, kind, color, start_at, end_at, text, anchor, note, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(id) DO UPDATE SET kind = ?3, color = ?4, start_at = ?5, end_at = ?6,
+                text = ?7, anchor = ?8, note = ?9, updated_at = ?11",
+            params![
+                a.id.0.to_string(),
+                book.0.to_string(),
+                a.kind.as_str(),
+                a.color.as_str(),
+                a.start,
+                a.end,
+                a.text,
+                a.anchor,
+                a.note,
+                ts(a.created_at),
+                ts(OffsetDateTime::now_utc()),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Deletes an annotation.
+    pub fn delete_annotation(&self, id: AnnotationId) -> Result<(), DbError> {
+        self.conn
+            .execute("DELETE FROM annotations WHERE id = ?1", [id.0.to_string()])?;
+        Ok(())
+    }
+
+    /// Records `seconds` of reading that ended at `now`. It continues the book's
+    /// latest session when there was no break and the day has not changed.
+    pub fn add_reading(
+        &self,
+        book: BookId,
+        now: OffsetDateTime,
+        seconds: u32,
+    ) -> Result<(), DbError> {
+        let (now, seconds) = (ts(now), i64::from(seconds));
+        let continued = self.conn.execute(
+            &format!(
+                "UPDATE reading_sessions SET ended_at = ?2, seconds = seconds + ?3
+                 WHERE id = (SELECT max(id) FROM reading_sessions)
+                   AND book_id = ?1 AND ended_at BETWEEN ?2 - ?3 - 5 AND ?2
+                   AND {} = {}",
+                DAY.replace('?', "started_at"),
+                DAY.replace('?', "?2"),
+            ),
+            params![book.0.to_string(), now, seconds],
+        )?;
+        if continued == 0 {
+            self.conn.execute(
+                "INSERT INTO reading_sessions (book_id, started_at, ended_at, seconds)
+                 VALUES (?1, ?2 - ?3, ?2, ?3)",
+                params![book.0.to_string(), now, seconds],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Reading time today, streaks and books finished this year, as of `now`.
+    pub fn reading_stats(&self, now: OffsetDateTime) -> Result<ReadingStats, DbError> {
+        let now = ts(now);
+        let today: i64 =
+            self.conn
+                .query_row(&format!("SELECT {}", DAY.replace('?', "?1")), [now], |r| {
+                    r.get(0)
+                })?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {} AS day, sum(seconds) FROM reading_sessions GROUP BY day ORDER BY day",
+            DAY.replace('?', "ended_at")
+        ))?;
+        let days: Vec<(i64, i64)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let read: Vec<i64> = days
+            .iter()
+            .filter(|(_, seconds)| *seconds >= STREAK_SECONDS)
+            .map(|(day, _)| *day)
+            .collect();
+        let (streak, longest_streak) = streaks(&read, today);
+        let finished_this_year = self.conn.query_row(
+            "SELECT count(*) FROM books WHERE finished_at IS NOT NULL
+             AND strftime('%Y', finished_at, 'unixepoch', 'localtime')
+                 = strftime('%Y', ?1, 'unixepoch', 'localtime')",
+            [now],
+            |r| r.get(0),
+        )?;
+        Ok(ReadingStats {
+            today_seconds: days
+                .iter()
+                .find(|(day, _)| *day == today)
+                .map_or(0, |(_, s)| u64::try_from(*s).unwrap_or(0)),
+            streak,
+            longest_streak,
+            finished_this_year,
+        })
     }
 
     /// Books opened before and not finished, most recent first.
@@ -522,6 +734,162 @@ mod tests {
         let read = lib.book(b.id).unwrap().unwrap();
         assert_eq!(read.location.as_deref(), Some("epub:1/2/3"));
         assert_eq!(read.progress, Some(0.25));
+    }
+
+    #[test]
+    fn upgrading_backs_the_library_up_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.sqlite3");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(MIGRATIONS[0]).unwrap();
+            conn.execute_batch(MIGRATIONS[1]).unwrap();
+            conn.pragma_update(None, "user_version", 2).unwrap();
+            let old = Library { conn };
+            old.insert(&book("Kept", "A", Kind::Epub)).unwrap();
+        }
+        let backup = dir.path().join("library.backup-2.sqlite3");
+        // A leftover from an interrupted upgrade does not stop this one.
+        std::fs::write(&backup, "partial").unwrap();
+        let lib = Library::open(&path).unwrap();
+        assert_eq!(
+            titles(&lib.books(Filter::All, Sort::Title, "").unwrap()),
+            ["Kept"]
+        );
+        assert!(lib.annotations(BookId::new()).unwrap().is_empty());
+        let copy = Connection::open(&backup).unwrap();
+        let version: i64 = copy
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        let title: String = copy
+            .query_row("SELECT title FROM books", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!((version, title.as_str()), (2, "Kept"));
+        // Opening the current version again makes no more backups.
+        drop((lib, copy));
+        std::fs::remove_file(&backup).unwrap();
+        Library::open(&path).unwrap();
+        assert!(!backup.exists());
+    }
+
+    #[test]
+    fn annotations_round_trip_and_leave_with_their_book() {
+        let lib = sample();
+        let id = lib.books(Filter::All, Sort::Title, "").unwrap()[0].id;
+        let mut a = Annotation {
+            id: AnnotationId::new(),
+            kind: MarkKind::Highlight,
+            color: MarkColor::Green,
+            start: "epub:1/2/3".into(),
+            end: "epub:1/4/5".into(),
+            text: "Some text".into(),
+            anchor: "Sometext".into(),
+            note: String::new(),
+            created_at: from_ts(1_000),
+        };
+        lib.save_annotation(id, &a).unwrap();
+        a.note = "A thought".into();
+        a.kind = MarkKind::Underline;
+        lib.save_annotation(id, &a).unwrap();
+        assert_eq!(lib.annotations(id).unwrap(), [a.clone()]);
+        lib.delete_annotation(a.id).unwrap();
+        assert!(lib.annotations(id).unwrap().is_empty());
+        lib.save_annotation(id, &a).unwrap();
+        lib.remove(id).unwrap();
+        assert!(lib.annotations(id).unwrap().is_empty());
+    }
+
+    /// The Unix time of a local date and time, in whatever zone the test runs.
+    fn local(lib: &Library, at: &str) -> OffsetDateTime {
+        let secs: i64 = lib
+            .conn
+            .query_row("SELECT unixepoch(?1, 'utc')", [at], |r| r.get(0))
+            .unwrap();
+        from_ts(secs)
+    }
+
+    #[test]
+    fn reading_time_follows_local_days() {
+        let lib = sample();
+        let books = lib.books(Filter::All, Sort::Title, "").unwrap();
+        let (a, b) = (books[0].id, books[1].id);
+        let sessions = || -> i64 {
+            lib.conn
+                .query_row("SELECT count(*) FROM reading_sessions", [], |r| r.get(0))
+                .unwrap()
+        };
+        // Steady reading is one session, and midnight starts another.
+        for at in [
+            "2026-03-01 23:59:00",
+            "2026-03-01 23:59:30",
+            "2026-03-02 00:00:00",
+        ] {
+            lib.add_reading(a, local(&lib, at), 30).unwrap();
+        }
+        assert_eq!(sessions(), 2);
+        // So do another book and a break.
+        lib.add_reading(b, local(&lib, "2026-03-02 00:00:30"), 30)
+            .unwrap();
+        lib.add_reading(b, local(&lib, "2026-03-02 09:00:00"), 300)
+            .unwrap();
+        assert_eq!(sessions(), 4);
+
+        let stats = lib
+            .reading_stats(local(&lib, "2026-03-02 12:00:00"))
+            .unwrap();
+        assert_eq!(stats.today_seconds, 360);
+        assert_eq!((stats.streak, stats.longest_streak), (2, 2));
+        // Not read yet today: the streak still stands; a day later it is gone.
+        let stats = lib
+            .reading_stats(local(&lib, "2026-03-03 08:00:00"))
+            .unwrap();
+        assert_eq!((stats.today_seconds, stats.streak), (0, 2));
+        let stats = lib
+            .reading_stats(local(&lib, "2026-03-04 08:00:00"))
+            .unwrap();
+        assert_eq!((stats.streak, stats.longest_streak), (0, 2));
+        // Time read stays when its book leaves the library.
+        lib.remove(b).unwrap();
+        let stats = lib
+            .reading_stats(local(&lib, "2026-03-02 12:00:00"))
+            .unwrap();
+        assert_eq!(stats.today_seconds, 360);
+    }
+
+    #[test]
+    fn days_survive_clock_changes() {
+        // Days with a daylight-saving change are 23 or 25 hours long.
+        let lib = sample();
+        let id = lib.books(Filter::All, Sort::Title, "").unwrap()[0].id;
+        for day in 24..=31 {
+            let at = local(&lib, &format!("2026-03-{day} 12:00:00"));
+            lib.add_reading(id, at, 120).unwrap();
+        }
+        let stats = lib
+            .reading_stats(local(&lib, "2026-03-31 23:00:00"))
+            .unwrap();
+        assert_eq!((stats.streak, stats.longest_streak), (8, 8));
+    }
+
+    #[test]
+    fn streaks_count_consecutive_days() {
+        assert_eq!(streaks(&[], 10), (0, 0));
+        assert_eq!(streaks(&[10], 10), (1, 1));
+        assert_eq!(streaks(&[1, 2, 3, 7, 8], 9), (2, 3));
+        assert_eq!(streaks(&[1, 2, 3, 7], 9), (0, 3));
+        // A clock set back never counts days that have not come yet.
+        assert_eq!(streaks(&[9, 10, 11], 10), (2, 2));
+    }
+
+    #[test]
+    fn counts_books_finished_this_year() {
+        let lib = sample();
+        let id = lib.books(Filter::All, Sort::Title, "").unwrap()[0].id;
+        lib.set_finished(id, true).unwrap();
+        let now = OffsetDateTime::now_utc();
+        assert_eq!(lib.reading_stats(now).unwrap().finished_this_year, 1);
+        let later = now + time::Duration::days(400);
+        assert_eq!(lib.reading_stats(later).unwrap().finished_this_year, 0);
     }
 
     #[test]

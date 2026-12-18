@@ -4,13 +4,16 @@
 
 #![forbid(unsafe_code)]
 
+pub mod annotations;
 pub mod db;
+pub mod export;
 pub mod import;
 pub mod model;
 pub mod paths;
 pub mod settings;
 
-pub use db::{DbError, Library};
+pub use annotations::{Annotation, AnnotationId, MarkColor, MarkKind};
+pub use db::{DbError, Library, ReadingStats};
 pub use model::{Book, BookId, Collection, CollectionId, Filter, Kind, Sort};
 pub use paths::AppPaths;
-pub use settings::{LibraryView, ReaderSettings, ReaderTheme, ReadingMode, Settings};
+pub use settings::{Goals, LibraryView, ReaderSettings, ReaderTheme, ReadingMode, Settings};

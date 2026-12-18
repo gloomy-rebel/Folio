@@ -119,6 +119,35 @@ impl Default for ReaderSettings {
     }
 }
 
+/// Reading goals shown on Home.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Goals {
+    /// Whether Home shows goals and streaks.
+    pub show: bool,
+    /// Minutes to read each day.
+    pub daily_minutes: u32,
+    /// Books to finish each year.
+    pub yearly_books: u32,
+}
+
+impl Goals {
+    /// Offered range of daily minutes.
+    pub const MINUTES: std::ops::RangeInclusive<u32> = 5..=240;
+    /// Offered range of yearly books.
+    pub const BOOKS: std::ops::RangeInclusive<u32> = 1..=200;
+}
+
+impl Default for Goals {
+    fn default() -> Self {
+        Self {
+            show: true,
+            daily_minutes: 20,
+            yearly_books: 12,
+        }
+    }
+}
+
 /// Persisted user settings. Unknown or missing keys fall back to defaults.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -133,6 +162,8 @@ pub struct Settings {
     pub view: LibraryView,
     /// Reader preferences.
     pub reader: ReaderSettings,
+    /// Reading goals.
+    pub goals: Goals,
 }
 
 impl Default for Settings {
@@ -143,6 +174,7 @@ impl Default for Settings {
             sort: Sort::default(),
             view: LibraryView::default(),
             reader: ReaderSettings::default(),
+            goals: Goals::default(),
         }
     }
 }
@@ -210,6 +242,11 @@ mod tests {
                 mode: ReadingMode::Scroll,
                 ..ReaderSettings::default()
             },
+            goals: Goals {
+                show: false,
+                daily_minutes: 45,
+                yearly_books: 30,
+            },
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path).unwrap(), s);
@@ -222,6 +259,7 @@ mod tests {
         // Settings saved before continuous scrolling existed turn it on.
         assert!(partial.reader.continuous);
         assert!(!partial.reader.fit_width);
+        assert_eq!(partial.goals, Goals::default());
         assert!(partial.copy_to_library);
     }
 }
