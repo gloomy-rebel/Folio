@@ -5,7 +5,7 @@
 
 | | |
 |---|---|
-| **Status** | Approved 2026-12-17 — 0.8.0 PDF released; next: 0.9.0 Audiobooks |
+| **Status** | Approved 2026-12-17 — 0.9.0 Audiobooks released; next: 0.10.0 Extras |
 | **License** | MIT |
 | **Versioning** | Semantic Versioning 2.0.0 |
 | **Commits** | Conventional Commits 1.0.0 |
@@ -58,7 +58,7 @@
 | | Look Up / Dictionary | ✅ Optional offline StarDict/Wiktionary dump | 0.10 |
 | | Read Aloud (speech) | ✅ via OS TTS | 0.10 |
 | **PDF** | View, zoom, thumbnails, outline, search, highlights | ✅ | 0.8 |
-| **Audiobooks** | Player, chapters, speed, sleep timer, mini-player | ✅ (M4B/MP3/FLAC/Ogg) | 0.9 |
+| **Audiobooks** | Player, chapters, speed, sleep timer, mini-player | ✅ (M4B/MP3/FLAC/Ogg/Opus) | 0.9 |
 | **Other formats** | — | ➕ CBZ comics, plain-text, FB2 (stretch) | 1.x |
 | **System** | Menu bar, keyboard shortcuts, full screen, multiple reader windows | ✅ | 0.3–0.11 |
 | | Reading goals & streaks | ✅ | 0.7 |
@@ -186,7 +186,9 @@ they are added. `cargo-deny` enforces the license allowlist
 | `resvg` | formats, aqua | Render SVG images, icons and logo | Apache-2.0 OR MIT |
 | `pdfium-render` | formats | PDF rendering, text extraction, search (dynamically loads PDFium, BSD-3 / Apache-2.0, bundled per platform) | MIT OR Apache-2.0 |
 | `symphonia` | audio | Pure-Rust decoding of MP3, AAC/M4B, FLAC, Ogg/Vorbis | MPL-2.0 |
+| `symphonia-adapter-libopus` | audio | Opus decoding through libopus (BSD-3), built from source with CMake; optional feature `opus`, on in Folio.app and CI | MIT OR Apache-2.0 |
 | `rodio` | audio | Audio output (cpal) | MIT OR Apache-2.0 |
+| `souvlaki` | app | Media keys and the system's Now Playing controls | MIT |
 | `lofty` | formats | Audiobook tags, cover art, chapter metadata | MIT OR Apache-2.0 |
 | `tts` | app | Read Aloud via OS speech engines | MIT |
 | `rusqlite` (feature `bundled`) | core | SQLite database with FTS5 search; schema migrations use SQLite's `user_version` (`rusqlite_migration` dropped: it lagged behind `rusqlite`) | MIT |
@@ -304,7 +306,7 @@ the file. `.dmg`, notarization and the tag-triggered release workflow stay in 0.
 | **0.6.0** | Selection & zoom | Select text across pages and sections, copy clean text, image viewer with zoom |
 | **0.7.0** | Annotations & Home | Highlights, notes, bookmarks, in-book search, notes export, Home screen, reading goals & streaks |
 | **0.8.0** | PDF | PDFium integration, continuous, single and two-page views, zoom, thumbnails, outline, links, passwords, search, highlights, notes |
-| **0.9.0** | Audiobooks | Player, chapters, speed, sleep timer, mini-player, resume |
+| **0.9.0** | Audiobooks | Player, chapters, speed, sleep timer, bookmarks, mini-player, resume, media keys, folders of files as one book |
 | **0.10.0** | Extras | Read Aloud, dictionary look-up, CBZ, plain text |
 | **0.11.0** | Polish | Accessibility, localization, animations, performance pass, file associations |
 | **0.12.0** | Release candidate | Packaging for all OSes, docs, bug bash |

@@ -27,7 +27,7 @@ The calm, familiar feel of macOS Books — on macOS, Windows and Linux. Written 
 > [!NOTE]
 > Folio is in **early development**. It has a library and an EPUB reader with paged,
 > section-by-section and continuous scrolling views, two-page spreads, themes and typography,
-> a PDF viewer, highlights, notes, bookmarks, search and reading goals. On macOS you can [build Folio.app](#build-a-macos-app) yourself. The features below describe the 1.0 target; see the
+> a PDF viewer, an audiobook player, highlights, notes, bookmarks, search and reading goals. On macOS you can [build Folio.app](#build-a-macos-app) yourself. The features below describe the 1.0 target; see the
 > [roadmap](#roadmap) for what ships when.
 
 ## Why Folio?
@@ -58,7 +58,8 @@ The calm, familiar feel of macOS Books — on macOS, Windows and Linux. Written 
 - Export notes to Markdown or JSON
 
 ### 🎧 Audiobooks & PDFs
-- M4B, MP3, FLAC and Ogg audiobooks with chapters, playback speed and sleep timer
+- M4B, MP3, FLAC, Ogg and Opus audiobooks with chapters, 0.5× to 3× speed at natural pitch, and a sleep timer that fades out
+- A folder of audio files becomes one book; a mini-player, media keys and your place, kept to the second
 - PDFs as continuous, single or two pages, sharp at every zoom, with thumbnails, outline and links
 - The same highlights, notes, bookmarks and search in PDFs as in books; the files are never changed
 
@@ -162,13 +163,26 @@ cover art get a generated one, like <i>The Odyssey</i> below.</sub>
   </tr>
 </table>
 
+### Audiobooks
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/player.png" alt="The audiobook player with a large cover, playback controls and the list of chapters"></td>
+    <td width="50%"><img src="docs/screenshots/mini-player.png" alt="The library with the mini-player at the bottom"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Player</b> — chapters, bookmarks, speed and sleep timer</td>
+    <td align="center"><b>Mini-player</b> — keeps playing while you browse</td>
+  </tr>
+</table>
+
 ## Supported formats
 
 | Format | Read | Annotate | Notes |
 |---|:---:|:---:|---|
 | EPUB 2 / 3 | ✅ | ✅ | DRM-free only |
 | PDF | ✅ | ✅ | via PDFium, also password-protected; scans without text can be read and bookmarked only |
-| M4B / MP3 / FLAC / Ogg | ✅ | 🔖 bookmarks | audiobooks |
+| M4B / M4A / MP3 / FLAC / Ogg / Opus | ✅ | 🔖 bookmarks with notes | DRM-free only; HE-AAC files play with reduced treble; Opus needs the [`opus` feature](#build-from-source) |
 | CBZ, TXT | 🗓️ | — | planned for 0.10 |
 
 ## Installation
@@ -208,6 +222,13 @@ This downloads one fixed build from
 SHA-256 fingerprint and puts it in `target/pdfium`. To use another copy, set `FOLIO_PDFIUM`
 to the path of the library.
 
+Opus audiobooks need [CMake](https://cmake.org) to build and are switched on separately;
+Folio.app always includes them:
+
+```bash
+cargo run --release -p folio-app --features opus
+```
+
 To try Folio without touching your real library, point it at a scratch folder:
 
 ```bash
@@ -216,7 +237,8 @@ FOLIO_DATA_DIR=/tmp/folio-sandbox cargo run --release -p folio-app
 
 ### Build a macOS app
 
-To build `Folio.app`, which you can double-click, drag to Applications and keep in the Dock:
+To build `Folio.app`, which you can double-click, drag to Applications and keep in the Dock,
+install [CMake](https://cmake.org) and run:
 
 ```bash
 cargo xtask bundle
@@ -286,6 +308,13 @@ panel adds thumbnails of all pages. Highlights and notes in PDFs stay in Folio's
 the files are never changed. Folio asks for the password of a locked PDF each time and does
 not store it.
 
+Click an audiobook to play it. Closing the player window keeps it playing, with controls at
+the bottom of the library; click the cover there to bring the player back. Folio remembers
+the place and the speed of each book, and starts a few seconds earlier after a longer break.
+The moon sets the sleep timer, in minutes or until the end of the chapter. Add a folder to
+turn its audio files into one book with a chapter per file. Files that were added one by one
+in earlier versions stay separate; remove them and add their folder to combine them.
+
 | Action | macOS | Windows / Linux |
 |---|---|---|
 | Next / previous page | <kbd>→</kbd> / <kbd>←</kbd>, <kbd>Space</kbd> / <kbd>⇧</kbd> <kbd>Space</kbd> | <kbd>→</kbd> / <kbd>←</kbd>, <kbd>Space</kbd> / <kbd>Shift</kbd> <kbd>Space</kbd> |
@@ -305,6 +334,18 @@ not store it.
 | Show table of contents | <kbd>⌘</kbd> <kbd>⌥</kbd> <kbd>T</kbd> | <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>T</kbd> |
 | Close book | <kbd>⌘</kbd> <kbd>W</kbd> | <kbd>Ctrl</kbd> <kbd>W</kbd> |
 | Full screen | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>F</kbd> | <kbd>F11</kbd> |
+
+In the audiobook player:
+
+| Action | macOS | Windows / Linux |
+|---|---|---|
+| Play / pause | <kbd>Space</kbd> | <kbd>Space</kbd> |
+| Skip back / forward (15 or 30 s, see Settings) | <kbd>←</kbd> / <kbd>→</kbd> | <kbd>←</kbd> / <kbd>→</kbd> |
+| Previous / next chapter | <kbd>⌘</kbd> <kbd>←</kbd> / <kbd>⌘</kbd> <kbd>→</kbd> | <kbd>Ctrl</kbd> <kbd>←</kbd> / <kbd>Ctrl</kbd> <kbd>→</kbd> |
+| Add a bookmark | <kbd>⌘</kbd> <kbd>D</kbd> | <kbd>Ctrl</kbd> <kbd>D</kbd> |
+| Show or hide the side panel | <kbd>⌘</kbd> <kbd>T</kbd> | <kbd>Ctrl</kbd> <kbd>T</kbd> |
+| Show the library | <kbd>⌘</kbd> <kbd>L</kbd> | <kbd>Ctrl</kbd> <kbd>L</kbd> |
+| Close the window, keep playing | <kbd>⌘</kbd> <kbd>W</kbd> | <kbd>Ctrl</kbd> <kbd>W</kbd> |
 
 To see how Folio parses and paginates a book without opening the app:
 
@@ -365,6 +406,7 @@ Releases follow [Semantic Versioning](https://semver.org); the changelog is gene
 Folio is released under the [MIT License](LICENSE).
 Bundled fonts are licensed under the SIL Open Font License 1.1.
 PDFium is licensed under the BSD 3-Clause and Apache 2.0 licenses; its notices are included in the app.
+libopus, used for Opus audiobooks, is licensed under the BSD 3-Clause license; its notice is included too.
 
 ---
 
