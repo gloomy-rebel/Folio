@@ -4,6 +4,21 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.2] - 2026-12-17
+
+### Fixed
+
+- **app:** opening the Appearance or Contents panel in scrolling view no longer jumps back to the start of the chapter and loses your place; library menus, sheets and notifications no longer reset its scroll position
+- **app:** library covers keep their own proportions instead of being cropped to the tile
+- **app:** two-page spreads pair pages across sections, so short sections and chapter title pages no longer leave the right page blank; the footer names both pages
+- **app:** large text shows one page instead of a spread of very short lines
+- **app:** the last page counts as 100% read
+- **app:** web and email links open in the system's browser or mail app; other link types are no longer shown as clickable
+- **layout:** list bullets and numbers hang in the margin, so wrapped lines align with the text, including bullets made with a negative `text-indent`
+- **layout:** headings written as styled `div`s (as Kindle Create does) stay with the text after them
+- **layout:** a heading is no longer left at the bottom of a page when the first line of its paragraph moves to the next page
+- **layout:** publisher backgrounds, such as grey boxes around code listings, are drawn as one box in a tint that suits each reading theme
+
 ## [0.3.1] - 2026-12-17
 
 ### Added

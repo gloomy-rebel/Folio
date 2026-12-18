@@ -5,7 +5,7 @@
 
 | | |
 |---|---|
-| **Status** | Approved 2026-12-17 — 0.3.1 macOS app bundle released; next: 0.4.0 Annotations & Home |
+| **Status** | Approved 2026-12-17 — 0.3.2 reader fixes released; next: 0.4.0 Annotations & Home |
 | **License** | MIT |
 | **Versioning** | Semantic Versioning 2.0.0 |
 | **Commits** | Conventional Commits 1.0.0 |
