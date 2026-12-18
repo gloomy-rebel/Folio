@@ -8,6 +8,7 @@
 pub mod audio;
 pub mod cover;
 pub mod epub;
+pub mod pdf;
 pub mod xml;
 
 use std::fs::File;
@@ -32,6 +33,9 @@ pub enum Error {
     /// Audio tags could not be read.
     #[error("unreadable audio file: {0}")]
     Audio(String),
+    /// The PDF could not be opened.
+    #[error(transparent)]
+    Pdf(#[from] pdf::OpenError),
     /// A cover image could not be decoded or encoded.
     #[error("unreadable image: {0}")]
     Image(#[from] image::ImageError),
@@ -102,13 +106,13 @@ pub struct Metadata {
 
 /// Reads the metadata of any supported file.
 ///
-/// PDF metadata extraction arrives with PDF support (0.5); until then a PDF
-/// yields empty metadata and callers fall back to the file name.
+/// A PDF that is locked, damaged or cannot be read because PDFium is missing is an
+/// error; callers fall back to the file name.
 pub fn read_metadata(path: &Path) -> Result<Metadata, Error> {
     match Kind::from_path(path).ok_or(Error::Unsupported)? {
         Kind::Epub => epub::read_metadata(BufReader::new(File::open(path)?)),
         Kind::Audiobook => audio::read_metadata(path),
-        Kind::Pdf => Ok(Metadata::default()),
+        Kind::Pdf => pdf::read_metadata(path),
     }
 }
 
