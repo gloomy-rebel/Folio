@@ -4,6 +4,22 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-18
+
+### Added
+
+- **app:** select text by dragging, double-clicking a word, triple-clicking a paragraph or Shift-clicking, across the pages of a spread and, in scrolling view, across sections; dragging past the edge scrolls
+- **app:** copy with ⌘C / Ctrl C or the right-click menu; ⌘A / Ctrl A selects the section. Copied text keeps paragraphs, list markers and code indentation
+- **app:** click an image to enlarge it; scroll, + and −, or double-click to zoom up to 8×, drag to move
+- **aqua:** image viewer with zoom around the pointer
+- **layout:** text positions from points, highlight rectangles and clean text for any range
+
+### Changed
+
+- **app:** links open when the mouse is released rather than pressed, so their text can be selected
+- **app:** images inside links follow the link when clicked
+- **docs:** the roadmap's later milestones move up one minor version: Annotations & Home is now 0.7.0, and the release candidate 0.12.0
+
 ## [0.5.0] - 2026-12-17
 
 ### Added

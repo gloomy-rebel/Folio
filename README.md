@@ -142,13 +142,13 @@ cover art get a generated one, like <i>The Odyssey</i> below.</sub>
 | EPUB 2 / 3 | ✅ | ✅ | DRM-free only |
 | PDF | ✅ | ✅ | via PDFium |
 | M4B / MP3 / FLAC / Ogg | ✅ | 🔖 bookmarks | audiobooks |
-| CBZ, TXT | 🗓️ | — | planned for 0.9 |
+| CBZ, TXT | 🗓️ | — | planned for 0.10 |
 
 ## Installation
 
 ### Pre-built packages
 
-Packages will be published on the Releases page starting with **0.11.0**.
+Packages will be published on the Releases page starting with **0.12.0**.
 Until then, macOS users can [build Folio.app](#build-a-macos-app) themselves.
 
 | Platform | Package |
@@ -192,7 +192,7 @@ The app is written to `target/bundle/macos/Folio.app`. Options:
 
 An ad-hoc signed app runs on the Mac that built it. Copied to another Mac, macOS blocks it the
 first time; open it from the context menu (**Open**) or allow it under
-**System Settings → Privacy & Security**. Notarized `.dmg` releases arrive in 0.11.0.
+**System Settings → Privacy & Security**. Notarized `.dmg` releases arrive in 0.12.0.
 
 ### Where your data lives
 
@@ -225,6 +225,11 @@ default) scrolls through the whole book; turn it off to read one section at a ti
 Text stops at a comfortable reading width in wide windows; turn on **Fit Window Width**
 to let it fill the window.
 
+Drag to select text, double-click for a word and triple-click for a paragraph;
+Shift-click extends the selection, also after turning the page. Copied text keeps
+paragraphs, list markers and code indentation. Click an image to enlarge it: scroll or
+double-click to zoom, drag to move around, and press <kbd>Esc</kbd> to close.
+
 | Action | macOS | Windows / Linux |
 |---|---|---|
 | Next / previous page | <kbd>→</kbd> / <kbd>←</kbd>, <kbd>Space</kbd> / <kbd>⇧</kbd> <kbd>Space</kbd> | <kbd>→</kbd> / <kbd>←</kbd>, <kbd>Space</kbd> / <kbd>Shift</kbd> <kbd>Space</kbd> |
@@ -232,6 +237,9 @@ to let it fill the window.
 | Scroll a little (scrolling view) | <kbd>↓</kbd> / <kbd>↑</kbd> | <kbd>↓</kbd> / <kbd>↑</kbd> |
 | Next / previous section (scrolling view) | <kbd>→</kbd> / <kbd>←</kbd> | <kbd>→</kbd> / <kbd>←</kbd> |
 | Bigger / smaller text | <kbd>⌘</kbd> <kbd>+</kbd> / <kbd>⌘</kbd> <kbd>−</kbd> | <kbd>Ctrl</kbd> <kbd>+</kbd> / <kbd>Ctrl</kbd> <kbd>−</kbd> |
+| Copy selected text | <kbd>⌘</kbd> <kbd>C</kbd> or right-click | <kbd>Ctrl</kbd> <kbd>C</kbd> or right-click |
+| Select the whole section | <kbd>⌘</kbd> <kbd>A</kbd> | <kbd>Ctrl</kbd> <kbd>A</kbd> |
+| Zoom an enlarged image / fit it | <kbd>+</kbd> / <kbd>−</kbd>, <kbd>0</kbd> | <kbd>+</kbd> / <kbd>−</kbd>, <kbd>0</kbd> |
 | Show table of contents | <kbd>⌘</kbd> <kbd>⌥</kbd> <kbd>T</kbd> | <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>T</kbd> |
 | Close book | <kbd>⌘</kbd> <kbd>W</kbd> | <kbd>Ctrl</kbd> <kbd>W</kbd> |
 | Full screen | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>F</kbd> | <kbd>F11</kbd> |
@@ -269,12 +277,13 @@ for the complete list.
 | 0.3.0 | EPUB reader — layout engine, themes, pagination |
 | 0.4.0 | Continuous scrolling through the whole book |
 | 0.5.0 | Fit Window Width option for the text column |
-| 0.6.0 | Annotations & Home — highlights, notes, goals |
-| 0.7.0 | PDF support |
-| 0.8.0 | Audiobooks |
-| 0.9.0 | Read Aloud, dictionary, CBZ & TXT |
-| 0.10.0 | Accessibility, localization, polish |
-| 0.11.0 | Release candidate & packaging |
+| 0.6.0 | Text selection and copying, image zoom |
+| 0.7.0 | Annotations & Home — highlights, notes, goals |
+| 0.8.0 | PDF support |
+| 0.9.0 | Audiobooks |
+| 0.10.0 | Read Aloud, dictionary, CBZ & TXT |
+| 0.11.0 | Accessibility, localization, polish |
+| 0.12.0 | Release candidate & packaging |
 | **1.0.0** | **Stable release** |
 
 ## Contributing
