@@ -5,7 +5,7 @@
 
 | | |
 |---|---|
-| **Status** | Approved 2026-12-17 — 0.7.0 Annotations & Home released; next: 0.8.0 PDF |
+| **Status** | Approved 2026-12-17 — 0.8.0 PDF released; next: 0.9.0 Audiobooks |
 | **License** | MIT |
 | **Versioning** | Semantic Versioning 2.0.0 |
 | **Commits** | Conventional Commits 1.0.0 |
@@ -303,7 +303,7 @@ the file. `.dmg`, notarization and the tag-triggered release workflow stay in 0.
 | **0.5.0** | Fit Window Width | Option (off by default) to let the text column fill the window instead of stopping at a reading width |
 | **0.6.0** | Selection & zoom | Select text across pages and sections, copy clean text, image viewer with zoom |
 | **0.7.0** | Annotations & Home | Highlights, notes, bookmarks, in-book search, notes export, Home screen, reading goals & streaks |
-| **0.8.0** | PDF | PDFium integration, thumbnails, outline, search, highlights |
+| **0.8.0** | PDF | PDFium integration, continuous, single and two-page views, zoom, thumbnails, outline, links, passwords, search, highlights, notes |
 | **0.9.0** | Audiobooks | Player, chapters, speed, sleep timer, mini-player, resume |
 | **0.10.0** | Extras | Read Aloud, dictionary look-up, CBZ, plain text |
 | **0.11.0** | Polish | Accessibility, localization, animations, performance pass, file associations |

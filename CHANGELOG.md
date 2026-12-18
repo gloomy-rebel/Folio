@@ -4,6 +4,27 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-18
+
+### Added
+
+- **app:** read PDFs as continuous, single or two pages, fitted to the width or page or at any zoom (⌘+, ⌘−, or ⌘ / Ctrl and scrolling around the pointer); place and zoom are remembered
+- **app:** thumbnails of all pages in the side panel, next to the PDF's outline, bookmarks and notes
+- **app:** select and copy text, highlights, underlines, notes, bookmarks, search and export in PDFs, like in books; the files are never changed
+- **app:** links in PDFs, to other pages and to the web
+- **app:** password-protected PDFs ask for their password each time; it is not stored
+- **core:** title, author and a cover from the first page for PDFs, also for those already in the library
+- **formats:** PDF documents through PDFium, drawn and read in the background
+- **xtask:** `cargo xtask pdfium` fetches a fixed, verified build of PDFium; `cargo xtask bundle` puts it into Folio.app
+
+### Changed
+
+- **app:** audiobooks say that they open in Folio 0.9
+
+### Notes
+
+- PDFs need macOS 13 or later; everything else still works on macOS 12
+
 ## [0.7.0] - 2026-12-18
 
 ### Added
