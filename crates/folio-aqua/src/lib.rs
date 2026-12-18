@@ -15,6 +15,7 @@
 pub mod book;
 pub mod controls;
 pub mod icon;
+pub mod image_view;
 pub mod layout;
 pub mod overlay;
 pub mod theme;

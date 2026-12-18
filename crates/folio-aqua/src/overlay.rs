@@ -39,7 +39,7 @@ pub fn panel_style(theme: &Theme) -> container::Style {
 /// widget tree keeps its shape as overlays come and go. iced keeps widget state
 /// (such as a scroll offset) by position in that tree: wrapping `base` only while
 /// an overlay shows would reset everything inside it.
-fn layered<'a, Message: 'a>(
+pub(crate) fn layered<'a, Message: 'a>(
     base: impl Into<Element<'a, Message>>,
     overlay: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {

@@ -31,11 +31,12 @@ pub enum Icon {
     Folder,
     ChevronLeft,
     ChevronRight,
+    Close,
 }
 
 impl Icon {
     /// Every icon, for galleries and tests.
-    pub const ALL: [Icon; 19] = [
+    pub const ALL: [Icon; 20] = [
         Icon::Home,
         Icon::Library,
         Icon::Bookmark,
@@ -55,6 +56,7 @@ impl Icon {
         Icon::Folder,
         Icon::ChevronLeft,
         Icon::ChevronRight,
+        Icon::Close,
     ];
 
     /// The SVG path data of the icon.
@@ -90,6 +92,7 @@ impl Icon {
             Icon::Grid => {
                 r#"<rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>"#
             }
+            Icon::Close => r#"<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>"#,
             Icon::Plus => r#"<path d="M12 5v14M5 12h14"/>"#,
             Icon::Search => {
                 r#"<circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 4.5 4.5"/>"#
