@@ -6,7 +6,7 @@ use std::process::Command;
 
 use resvg::{tiny_skia, usvg};
 
-use crate::{icns, plist};
+use crate::{icns, pdfium, plist};
 
 pub const NAME: &str = "Folio";
 pub const IDENTIFIER: &str = "io.github.gloomyrebel.folio";
@@ -49,8 +49,8 @@ pub fn run(options: &Options) -> Result<(), String> {
         return Err("bundling Folio.app needs macOS (it uses lipo and codesign)".into());
     }
     let root = workspace_root();
-    let target =
-        std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), PathBuf::from);
+    let target = target_dir(&root);
+    let pdfium = pdfium::fetch()?;
     let out = target.join("bundle").join("macos");
     fs::create_dir_all(&out).map_err(|e| format!("creating {}: {e}", out.display()))?;
 
@@ -86,20 +86,24 @@ pub fn run(options: &Options) -> Result<(), String> {
         copyright: COPYRIGHT,
     };
     let app = assemble(&out, &binary, &icon, &info, &license)?;
+    let library = add_pdfium(&app, &pdfium, options.universal)?;
 
     step("Signing", options.sign.as_deref().unwrap_or("ad-hoc"));
-    let mut codesign = Command::new("codesign");
-    codesign.arg("--force");
-    match &options.sign {
-        Some(identity) => {
-            codesign.args(["--options", "runtime", "--timestamp", "--sign", identity])
-        }
-        None => codesign.args(["--sign", "-"]),
-    };
-    execute(codesign.arg(&app))?;
+    // Inside out: the library first, as the app's signature covers it.
+    for path in [&library, &app] {
+        let mut codesign = Command::new("codesign");
+        codesign.arg("--force");
+        match &options.sign {
+            Some(identity) => {
+                codesign.args(["--options", "runtime", "--timestamp", "--sign", identity])
+            }
+            None => codesign.args(["--sign", "-"]),
+        };
+        execute(codesign.arg(path))?;
+    }
     execute(
         Command::new("codesign")
-            .args(["--verify", "--strict"])
+            .args(["--verify", "--strict", "--deep"])
             .arg(&app),
     )?;
     execute(
@@ -153,6 +157,38 @@ pub fn assemble(
     Ok(app)
 }
 
+/// Adds the PDFium library and its licences to the bundle, for this Mac's processor
+/// only unless the app is universal.
+fn add_pdfium(app: &Path, pdfium: &pdfium::Pdfium, universal: bool) -> Result<PathBuf, String> {
+    let io = |what: &str, e: std::io::Error| format!("{what}: {e}");
+    let frameworks = app.join("Contents/Frameworks");
+    fs::create_dir_all(&frameworks).map_err(|e| io("creating Contents/Frameworks", e))?;
+    let library = frameworks.join(pdfium.library.file_name().unwrap_or_default());
+    if universal {
+        fs::copy(&pdfium.library, &library).map_err(|e| io("copying PDFium", e))?;
+    } else {
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "x86_64"
+        };
+        execute(
+            Command::new("lipo")
+                .arg(&pdfium.library)
+                .args(["-thin", arch, "-output"])
+                .arg(&library),
+        )?;
+    }
+    let licenses = app.join("Contents/Resources/Licenses/PDFium");
+    fs::create_dir_all(&licenses).map_err(|e| io("creating the licences folder", e))?;
+    for entry in fs::read_dir(&pdfium.licenses).map_err(|e| io("reading licences", e))? {
+        let path = entry.map_err(|e| io("reading licences", e))?.path();
+        fs::copy(&path, licenses.join(path.file_name().unwrap_or_default()))
+            .map_err(|e| io("copying a licence", e))?;
+    }
+    Ok(library)
+}
+
 /// Draws the logo at every icon size and packs it into an `.icns` file.
 fn icon(svg: &Path) -> Result<Vec<u8>, String> {
     let data = fs::read(svg).map_err(|e| format!("reading {}: {e}", svg.display()))?;
@@ -198,7 +234,7 @@ fn build(root: &Path, triple: Option<&str>) -> Result<(), String> {
     execute(&mut command)
 }
 
-fn execute(command: &mut Command) -> Result<(), String> {
+pub fn execute(command: &mut Command) -> Result<(), String> {
     let program = command.get_program().to_string_lossy().into_owned();
     let status = command
         .status()
@@ -210,11 +246,16 @@ fn execute(command: &mut Command) -> Result<(), String> {
     }
 }
 
-fn step(verb: &str, what: &str) {
+pub fn step(verb: &str, what: &str) {
     eprintln!("{verb:>12} {what}");
 }
 
-fn workspace_root() -> PathBuf {
+/// Cargo's build folder.
+pub fn target_dir(root: &Path) -> PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), PathBuf::from)
+}
+
+pub fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("xtask lives inside the workspace")
