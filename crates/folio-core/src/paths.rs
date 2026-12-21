@@ -52,6 +52,11 @@ impl AppPaths {
         self.data_dir.join("Covers")
     }
 
+    /// Folder holding added dictionaries, one folder each.
+    pub fn dictionaries_dir(&self) -> PathBuf {
+        self.data_dir.join("Dictionaries")
+    }
+
     /// The settings file.
     pub fn settings_file(&self) -> PathBuf {
         self.config_dir.join("settings.toml")

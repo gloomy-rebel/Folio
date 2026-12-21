@@ -229,8 +229,9 @@ fn import_one(path: &Path, hash: String, paths: &AppPaths, copy: bool) -> Result
     let kind = Kind::from_path(path).ok_or("unsupported file type")?;
     let metadata = match folio_formats::read_metadata(path) {
         Ok(metadata) => metadata,
-        // An EPUB we cannot parse is unusable; other kinds fall back to the file name.
-        Err(e) if kind == Kind::Epub => return Err(e.to_string()),
+        // An EPUB or comic we cannot open is unusable; other kinds fall back to the
+        // file name.
+        Err(e) if matches!(kind, Kind::Epub | Kind::Comic) => return Err(e.to_string()),
         Err(e) => {
             tracing::info!(path = %path.display(), error = %e, "no metadata, using file name");
             folio_formats::Metadata::default()
@@ -381,7 +382,9 @@ mod tests {
         std::fs::copy(src.path().join("a.epub"), nested.join("copy.epub")).unwrap();
         write_epub(&nested.join("b.epub"), "Beta", false);
         std::fs::write(src.path().join("broken.epub"), b"not a zip").unwrap();
-        std::fs::write(src.path().join("notes.txt"), b"ignored").unwrap();
+        std::fs::write(src.path().join("notes.docx"), b"ignored").unwrap();
+        std::fs::write(src.path().join("a_story.txt"), b"Once upon a time.").unwrap();
+        std::fs::write(src.path().join("empty.cbz"), b"not a comic").unwrap();
         std::fs::write(src.path().join(".hidden.epub"), b"ignored").unwrap();
         std::fs::write(src.path().join("my_scan.pdf"), b"%PDF-1.7").unwrap();
 
@@ -389,12 +392,12 @@ mod tests {
 
         let mut titles: Vec<_> = report.books.iter().map(|b| b.title.as_str()).collect();
         titles.sort_unstable();
-        assert_eq!(titles, ["Alpha", "Beta", "my scan"]);
+        assert_eq!(titles, ["Alpha", "Beta", "a story", "my scan"]);
         assert_eq!(report.duplicates.len(), 1);
-        assert_eq!(report.failures.len(), 1);
+        assert_eq!(report.failures.len(), 2, "the broken EPUB and comic");
         assert_eq!(
             report.summary(),
-            "Added 3 items · 1 already in library · 1 could not be added"
+            "Added 4 items · 1 already in library · 2 could not be added"
         );
 
         let alpha = report.books.iter().find(|b| b.title == "Alpha").unwrap();

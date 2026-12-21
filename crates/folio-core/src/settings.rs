@@ -1,5 +1,6 @@
 //! User settings persisted as TOML.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -111,6 +112,10 @@ pub struct ReaderSettings {
     pub fit_width: bool,
     /// Arrangement of PDF pages.
     pub pdf_layout: PdfLayout,
+    /// Arrangement of comic pages.
+    pub comic_layout: PdfLayout,
+    /// Read Aloud preferences.
+    pub speech: SpeechSettings,
 }
 
 impl ReaderSettings {
@@ -131,6 +136,35 @@ impl Default for ReaderSettings {
             continuous: true,
             fit_width: false,
             pdf_layout: PdfLayout::default(),
+            comic_layout: PdfLayout::Single,
+            speech: SpeechSettings::default(),
+        }
+    }
+}
+
+/// Read Aloud preferences.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpeechSettings {
+    /// How fast to speak; 1 is normal.
+    pub speed: f32,
+    /// Loudness from 0 to 1.
+    pub volume: f32,
+    /// The chosen voice for each language, by the engine's id.
+    pub voices: BTreeMap<String, String>,
+}
+
+impl SpeechSettings {
+    /// Offered speeds.
+    pub const SPEEDS: [f32; 6] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+}
+
+impl Default for SpeechSettings {
+    fn default() -> Self {
+        Self {
+            speed: 1.0,
+            volume: 1.0,
+            voices: BTreeMap::new(),
         }
     }
 }
@@ -162,6 +196,14 @@ impl Default for Goals {
             yearly_books: 12,
         }
     }
+}
+
+/// Look Up preferences.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LookUpSettings {
+    /// The folders of the added dictionaries, in the order they are searched.
+    pub dictionaries: Vec<String>,
 }
 
 /// Audiobook preferences.
@@ -206,6 +248,8 @@ pub struct Settings {
     pub goals: Goals,
     /// Audiobook preferences.
     pub audio: AudioSettings,
+    /// Dictionaries for Look Up.
+    pub look_up: LookUpSettings,
 }
 
 impl Default for Settings {
@@ -218,6 +262,7 @@ impl Default for Settings {
             reader: ReaderSettings::default(),
             goals: Goals::default(),
             audio: AudioSettings::default(),
+            look_up: LookUpSettings::default(),
         }
     }
 }
@@ -283,6 +328,11 @@ mod tests {
                 theme: ReaderTheme::Sepia,
                 font: "Charter".into(),
                 mode: ReadingMode::Scroll,
+                speech: SpeechSettings {
+                    speed: 1.25,
+                    voices: BTreeMap::from([("en".into(), "Samantha".into())]),
+                    ..SpeechSettings::default()
+                },
                 ..ReaderSettings::default()
             },
             goals: Goals {
@@ -293,6 +343,9 @@ mod tests {
             audio: AudioSettings {
                 volume: 0.5,
                 skip: 30,
+            },
+            look_up: LookUpSettings {
+                dictionaries: vec!["WordNet".into(), "Wiktionary-2".into()],
             },
         };
         s.save(&path).unwrap();

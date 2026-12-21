@@ -155,6 +155,7 @@ pub enum Filter {
     Books,
     Audiobooks,
     Pdfs,
+    Comics,
     /// Never opened and not finished.
     Unread,
     Collection(CollectionId),

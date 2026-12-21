@@ -7,6 +7,7 @@
 pub mod annotations;
 pub mod audiobook;
 pub mod db;
+pub mod dictionaries;
 pub mod export;
 pub mod import;
 pub mod model;
@@ -20,6 +21,6 @@ pub use model::{
 };
 pub use paths::AppPaths;
 pub use settings::{
-    AudioSettings, Goals, LibraryView, PdfLayout, ReaderSettings, ReaderTheme, ReadingMode,
-    Settings,
+    AudioSettings, Goals, LibraryView, LookUpSettings, PdfLayout, ReaderSettings, ReaderTheme,
+    ReadingMode, Settings, SpeechSettings,
 };

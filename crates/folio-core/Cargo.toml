@@ -12,6 +12,7 @@ publish.workspace = true
 folio-formats.workspace = true
 blake3.workspace = true
 directories.workspace = true
+flate2.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -20,10 +21,10 @@ time.workspace = true
 toml.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-zip.workspace = true
 
 [lints]
 workspace = true

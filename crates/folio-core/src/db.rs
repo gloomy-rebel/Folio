@@ -484,9 +484,10 @@ impl Library {
             Filter::All => "1",
             Filter::WantToRead => "b.want_to_read = 1",
             Filter::Finished => "b.finished_at IS NOT NULL",
-            Filter::Books => "b.kind = 'epub'",
+            Filter::Books => "b.kind IN ('epub', 'text')",
             Filter::Audiobooks => "b.kind = 'audiobook'",
             Filter::Pdfs => "b.kind = 'pdf'",
+            Filter::Comics => "b.kind = 'comic'",
             Filter::Unread => "b.last_opened_at IS NULL AND b.finished_at IS NULL",
             Filter::Collection(id) => {
                 sql.push_str(" JOIN collection_books cb ON cb.book_id = b.id");
