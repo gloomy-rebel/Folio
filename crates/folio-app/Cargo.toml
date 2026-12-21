@@ -27,6 +27,7 @@ notify.workspace = true
 rfd.workspace = true
 souvlaki.workspace = true
 time.workspace = true
+tts.workspace = true
 iced.workspace = true
 anyhow.workspace = true
 tracing.workspace = true

@@ -5,10 +5,12 @@
 mod app;
 mod clock;
 mod fonts;
+mod look_up;
 mod player;
 mod reader;
 mod section;
 mod selection;
+mod speech;
 mod view;
 mod watch;
 

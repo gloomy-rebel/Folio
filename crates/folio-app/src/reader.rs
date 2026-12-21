@@ -1,5 +1,7 @@
 //! Reader windows: one open EPUB each, paged or scrolling.
 
+pub mod aloud;
+pub mod look_up;
 pub mod notes;
 pub mod pdf;
 
@@ -29,6 +31,7 @@ use iced::{
 
 use crate::fonts;
 use crate::selection::{Click, Drag, Selection};
+use aloud::{Aloud, AloudMessage, Speech};
 use notes::{Notes, NotesMessage};
 use pdf::{PdfMessage, PdfView};
 
@@ -189,6 +192,13 @@ pub enum Message {
     /// Scrolls one step further while a selection is dragged past the edge.
     DragScroll,
     Copy,
+    /// Looks up the selected word in the dictionaries.
+    LookUp,
+    /// What the dictionaries said about a text.
+    LookedUp(String, Arc<look_up::Found>),
+    CloseLookUp,
+    /// Searches the web for the meaning of a text.
+    SearchWeb(String),
     SelectSection,
     ClearSelection,
     /// Highlights, notes, bookmarks and search.
@@ -213,6 +223,8 @@ pub enum Message {
     SetTwoPages(bool),
     /// Something only PDFs do.
     Pdf(PdfMessage),
+    /// Read Aloud.
+    Aloud(AloudMessage),
     /// Scrolls the scrolling view by this many pixels (negative is up).
     ScrollBy(f32),
     // Window chrome, handled by the application with this window's id.
@@ -248,6 +260,10 @@ pub struct Outcome {
     pub finished: bool,
     /// Annotation changes to store, in order.
     pub edits: Vec<Edit>,
+    /// A text to look up in the dictionaries.
+    pub look_up: Option<String>,
+    /// Something to say, or to stop saying.
+    pub speech: Option<Speech>,
 }
 
 impl Outcome {
@@ -294,6 +310,10 @@ pub struct Reader {
     reached_end: bool,
     /// The image shown enlarged, and its size in pixels.
     image: Option<(iced::widget::image::Handle, Size)>,
+    /// The Look Up popover.
+    look_up: Option<look_up::LookUp>,
+    /// Read Aloud, while it is in use.
+    aloud: Option<Aloud>,
 }
 
 impl Reader {
@@ -305,8 +325,12 @@ impl Reader {
             .and_then(|l| l.parse().ok())
             .unwrap_or_default();
         let reached_end = book.is_finished() || book.progress.is_some_and(|p| p >= 1.0);
-        let pdf =
-            (book.kind == folio_core::Kind::Pdf).then(|| PdfView::new(book.location.as_deref()));
+        let pdf = matches!(book.kind, folio_core::Kind::Pdf | folio_core::Kind::Comic).then(|| {
+            PdfView::new(
+                book.location.as_deref(),
+                book.kind == folio_core::Kind::Comic,
+            )
+        });
         Self {
             book,
             pdf,
@@ -327,6 +351,8 @@ impl Reader {
             drag: None,
             notes: Notes::default(),
             image: None,
+            look_up: None,
+            aloud: None,
         }
     }
 
@@ -334,6 +360,9 @@ impl Reader {
     #[must_use]
     pub fn with_annotations(mut self, annotations: Vec<Annotation>) -> Self {
         self.notes = Notes::new(annotations);
+        if self.is_comic() {
+            self.notes.show_pages();
+        }
         self
     }
 
@@ -799,6 +828,7 @@ impl Reader {
             Pointer::Press(press) => {
                 let from = self.window_position(&press, settings);
                 self.notes.bar = None;
+                self.look_up = None;
                 let (drag, selection) = Drag::start(press, from, &doc, self.selection);
                 self.drag = Some(drag);
                 self.selection = Some(selection);
@@ -930,6 +960,9 @@ impl Reader {
             }
             Message::Resized(size) => {
                 self.size = size;
+                // The text they point at moves.
+                self.notes.bar = None;
+                self.look_up = None;
                 self.resize_ticket += 1;
                 let ticket = self.resize_ticket;
                 outcome.task = Some(Task::perform(
@@ -983,6 +1016,14 @@ impl Reader {
                 outcome.task = self.text_to_copy().map(iced::clipboard::write);
                 self.notes.bar = None;
             }
+            Message::Aloud(message) => self.update_aloud(message, settings, outcome),
+            Message::LookUp => self.start_look_up(outcome),
+            Message::LookedUp(asked, found) => self.looked_up(&asked, found),
+            Message::CloseLookUp => self.look_up = None,
+            Message::SearchWeb(asked) => {
+                self.look_up = None;
+                open_externally(look_up::web_search(&asked));
+            }
             Message::SelectSection => {
                 self.notes.bar = None;
                 let chapter = self.location.chapter;
@@ -1006,6 +1047,7 @@ impl Reader {
             Message::CloseImage => self.image = None,
             Message::TogglePanel(panel) => {
                 self.notes.bar = None;
+                self.look_up = None;
                 self.panel = (self.panel != Some(panel)).then_some(panel);
             }
             Message::ClosePanel => self.panel = None,
@@ -1114,6 +1156,7 @@ impl Reader {
         outcome.moved = self.location != before;
         if outcome.moved {
             self.notes.bar = None;
+            self.look_up = None;
         }
         // The last page finishes the book: once, so that it can be marked unread
         // again, and anew when the book is read again.
@@ -1132,6 +1175,7 @@ impl Reader {
     }
 
     /// Maps a key press to a reader message.
+    #[allow(clippy::too_many_lines)] // one arm per key
     pub fn shortcut(&self, event: &keyboard::Event, settings: &ReaderSettings) -> Option<Message> {
         use keyboard::key::Named;
         let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
@@ -1169,10 +1213,20 @@ impl Reader {
             keyboard::Key::Named(Named::PageUp) if !paged => Some(Message::ScrollBy(-screen)),
             keyboard::Key::Named(Named::ArrowDown) if !paged => Some(Message::ScrollBy(3.0 * line)),
             keyboard::Key::Named(Named::ArrowUp) if !paged => Some(Message::ScrollBy(-3.0 * line)),
-            keyboard::Key::Named(Named::ArrowRight) if !paged => Some(Message::Next),
-            keyboard::Key::Named(Named::ArrowLeft) if !paged => Some(Message::Previous),
+            keyboard::Key::Named(Named::ArrowRight | Named::ArrowLeft) if !paged => {
+                // Comics read right to left turn their pages the other way.
+                let backwards = self.pdf.as_ref().is_some_and(PdfView::reads_right_to_left);
+                let right = *key == keyboard::Key::Named(Named::ArrowRight);
+                Some(if right == backwards {
+                    Message::Previous
+                } else {
+                    Message::Next
+                })
+            }
             keyboard::Key::Named(Named::Escape) => {
-                if self.notes.bar.is_some() {
+                if self.look_up.is_some() {
+                    Some(Message::CloseLookUp)
+                } else if self.notes.bar.is_some() {
                     Some(Message::Notes(NotesMessage::CloseBar))
                 } else if self.panel.is_some() {
                     Some(Message::ClosePanel)
@@ -1210,7 +1264,7 @@ impl Reader {
             keyboard::Key::Character("t" | "†") if modifiers.command() && modifiers.alt() => {
                 Some(Message::TogglePanel(Panel::Contents))
             }
-            keyboard::Key::Character("f") if modifiers.command() => {
+            keyboard::Key::Character("f") if modifiers.command() && !self.is_comic() => {
                 Some(Message::Notes(NotesMessage::OpenSearch))
             }
             keyboard::Key::Character("g" | "G") if modifiers.command() => {
@@ -1224,9 +1278,19 @@ impl Reader {
             }
             keyboard::Key::Character("c") if modifiers.command() => Some(Message::Copy),
             keyboard::Key::Character("a") if modifiers.command() => Some(Message::SelectSection),
+            keyboard::Key::Character("r" | "R")
+                if modifiers.command() && modifiers.shift() && !self.is_comic() =>
+            {
+                Some(Message::Aloud(AloudMessage::Toggle))
+            }
             keyboard::Key::Character("w") if modifiers.command() => Some(Message::Close),
             _ => None,
         }
+    }
+
+    /// Whether the book is a comic: pictures without text.
+    fn is_comic(&self) -> bool {
+        self.pdf.as_ref().is_some_and(PdfView::is_comic)
     }
 
     /// Window title.
@@ -1279,8 +1343,12 @@ impl Reader {
                 Panel::Contents => self.side_panel(doc),
                 Panel::Search => self.search_panel(doc, colors),
                 Panel::Appearance => match &self.pdf {
-                    Some(pdf) => Self::pdf_panel(pdf, settings),
-                    None => appearance_panel(settings, dark_mode),
+                    Some(pdf) => self.pdf_panel(pdf, settings),
+                    None => column![appearance_panel(settings, dark_mode)]
+                        .push(self.aloud_settings(settings))
+                        .spacing(12)
+                        .width(316)
+                        .into(),
                 },
             });
         let (align, offset) = match self.panel {
@@ -1289,6 +1357,7 @@ impl Reader {
                 Padding {
                     top: 44.0,
                     right: 12.0,
+                    bottom: 8.0,
                     ..Padding::ZERO
                 },
             ),
@@ -1353,11 +1422,23 @@ impl Reader {
             chrome_button(Icon::Library, colors, Message::ShowLibrary),
             chrome_button(Icon::List, colors, Message::TogglePanel(Panel::Contents)),
             container(title).center_x(Length::Fill).clip(true),
-            chrome_button(
+            (!self.is_comic()).then(|| chrome_button(
+                Icon::Speaker,
+                Palette {
+                    secondary: if self.aloud.is_some() {
+                        colors.text
+                    } else {
+                        colors.secondary
+                    },
+                    ..colors
+                },
+                Message::Aloud(AloudMessage::Toggle)
+            )),
+            (!self.is_comic()).then(|| chrome_button(
                 Icon::Search,
                 colors,
                 Message::Notes(NotesMessage::OpenSearch)
-            ),
+            )),
             chrome_button(
                 Icon::Bookmark,
                 Palette {
@@ -1443,6 +1524,11 @@ impl Reader {
                     },
                 }
             });
+        // While reading aloud, its controls take the place of the slider.
+        let (bar, label) = match self.aloud_bar(settings, colors) {
+            Some((controls, note)) => (controls, note.map_or(label, str::to_owned)),
+            None => (bar.into(), label),
+        };
         container(
             column![
                 bar,

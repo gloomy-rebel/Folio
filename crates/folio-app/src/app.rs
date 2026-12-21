@@ -19,8 +19,10 @@ use iced::{Subscription, Task, Theme, keyboard, system, window};
 
 use crate::clock::{self, Clock};
 use crate::player::{self, Listening, media::Media};
+use crate::reader::aloud::{AloudMessage, Speech};
 use crate::reader::{self, Edit, Reader};
 use crate::section::Section;
+use crate::speech;
 use crate::watch;
 
 /// Id of the sidebar search field, for keyboard focus.
@@ -33,8 +35,8 @@ const TOAST_DURATION: Duration = Duration::from_secs(4);
 /// Files dropped within this window are imported as one batch.
 const DROP_BATCH_WINDOW: Duration = Duration::from_millis(250);
 /// Supported extensions offered by the file dialog.
-const EXTENSIONS: [&str; 9] = [
-    "epub", "pdf", "m4b", "m4a", "mp3", "flac", "ogg", "oga", "opus",
+const EXTENSIONS: [&str; 11] = [
+    "epub", "pdf", "m4b", "m4a", "mp3", "flac", "ogg", "oga", "opus", "cbz", "txt",
 ];
 
 /// A floating pull-down menu.
@@ -103,6 +105,13 @@ pub struct Folio {
     /// The player window, while open.
     player_window: Option<window::Id>,
     media: Media,
+    /// The dictionaries Look Up uses.
+    pub(crate) dictionaries: crate::look_up::Dictionaries,
+    /// The reader that reads aloud now; only one does at a time.
+    aloud: Option<window::Id>,
+    aloud_clock: Clock,
+    /// Tells what is spoken now from what was before.
+    speech_ticket: u64,
 }
 
 /// Application messages.
@@ -152,6 +161,7 @@ pub enum Message {
     MediaWindow(Option<isize>),
     /// Time to record reading time.
     ReadingTick,
+    Speech(speech::Event),
     ExportNotes(BookId, Format),
     /// Notes were exported, or why not; `None` when cancelled.
     NotesExported(Option<Result<usize, String>>),
@@ -180,6 +190,13 @@ pub enum Message {
     ChooseWatchFolder,
     WatchFolderChosen(Option<PathBuf>),
     ClearWatchFolder,
+    AddDictionary,
+    DictionaryChosen(Option<PathBuf>),
+    /// The folders of the dictionaries added, or why none was.
+    DictionaryAdded(Result<Vec<String>, String>),
+    /// Moves the dictionary at an index up (`true`) or down the list.
+    MoveDictionary(usize, bool),
+    RemoveDictionary(usize),
 }
 
 /// Whether the window uses a translucent, blurred backdrop behind the sidebar.
@@ -271,6 +288,10 @@ impl Folio {
             listening: None,
             player_window: None,
             media: Media::default(),
+            dictionaries: crate::look_up::Dictionaries::default(),
+            aloud: None,
+            aloud_clock: Clock::default(),
+            speech_ticket: 0,
         };
         app.reload();
 
@@ -413,6 +434,7 @@ impl Folio {
         let listening = self.listening.as_ref().is_some_and(Listening::is_playing);
         if seconds > 0
             && !listening
+            && self.aloud.is_none()
             && let Some(reader) = self.focused.and_then(|id| self.readers.get(&id))
             && let Ok(library) = &self.library
         {
@@ -570,6 +592,9 @@ impl Folio {
                     self.record_reading(seconds);
                     self.focused = None;
                 }
+                if self.aloud == Some(id) {
+                    self.silence();
+                }
                 if let Some(reader) = self.readers.remove(&id) {
                     self.save_position(&reader);
                     self.reload();
@@ -688,7 +713,7 @@ impl Folio {
                 return Task::perform(
                     rfd::AsyncFileDialog::new()
                         .set_title("Add to Library")
-                        .add_filter("Books, PDFs and Audiobooks", &EXTENSIONS)
+                        .add_filter("Books, PDFs, Audiobooks and Comics", &EXTENSIONS)
                         .pick_files(),
                     |files| {
                         Message::PathsChosen(
@@ -846,9 +871,23 @@ impl Folio {
                 self.sheet = None;
             }
 
+            Message::Speech(speech::Event::Ended(ticket)) => {
+                if ticket == self.speech_ticket
+                    && let Some(id) = self.aloud
+                {
+                    return self.reader_update(id, reader::Message::Aloud(AloudMessage::Ended));
+                }
+            }
+            Message::Speech(speech::Event::Failed(why)) => {
+                if let Some(id) = self.aloud {
+                    let failed = AloudMessage::Failed(why);
+                    return self.reader_update(id, reader::Message::Aloud(failed));
+                }
+            }
             Message::ReadingTick => {
                 let seconds = self.clock.take(Instant::now());
                 self.record_reading(seconds);
+                self.record_aloud(false);
                 self.reload_stats();
             }
             Message::ExportNotes(id, format) => return self.export_notes(id, format),
@@ -884,6 +923,8 @@ impl Folio {
             Message::OpenSettings => {
                 self.menu = None;
                 self.sheet = Some(Sheet::Settings);
+                self.dictionaries
+                    .refresh(&self.settings.look_up, &self.paths);
             }
             Message::SetCopyToLibrary(value) => {
                 self.settings.copy_to_library = value;
@@ -912,6 +953,62 @@ impl Folio {
                 self.settings.watch_folder = None;
                 self.save_settings();
             }
+            Message::AddDictionary => {
+                return Task::perform(
+                    rfd::AsyncFileDialog::new()
+                        .set_title("Add Dictionary")
+                        .add_filter("StarDict Dictionary", &["ifo", "zip", "gz", "tgz", "tar"])
+                        .pick_file(),
+                    |file| Message::DictionaryChosen(file.map(|f| f.path().to_path_buf())),
+                );
+            }
+            Message::DictionaryChosen(Some(source)) => {
+                let paths = self.paths.clone();
+                return Task::perform(
+                    blocking(move || folio_core::dictionaries::install(&source, &paths)),
+                    Message::DictionaryAdded,
+                );
+            }
+            Message::DictionaryChosen(None) | Message::Speech(speech::Event::Ready) => {}
+            Message::DictionaryAdded(Ok(folders)) => {
+                let added = folders.len();
+                self.settings.look_up.dictionaries.extend(folders);
+                self.save_settings();
+                self.dictionaries
+                    .refresh(&self.settings.look_up, &self.paths);
+                let names: Vec<&str> = self.dictionaries.rows
+                    [self.dictionaries.rows.len() - added..]
+                    .iter()
+                    .map(|r| r.name.as_str())
+                    .collect();
+                return self.show_toast(format!("Added {}", names.join(", ")));
+            }
+            Message::DictionaryAdded(Err(error)) => return self.show_toast(error),
+            Message::MoveDictionary(index, up) => {
+                let list = &mut self.settings.look_up.dictionaries;
+                let other = if up {
+                    index.checked_sub(1)
+                } else {
+                    Some(index + 1)
+                };
+                if let Some(other) = other.filter(|o| *o < list.len())
+                    && index < list.len()
+                {
+                    list.swap(index, other);
+                    self.save_settings();
+                    self.dictionaries
+                        .refresh(&self.settings.look_up, &self.paths);
+                }
+            }
+            Message::RemoveDictionary(index) => {
+                if index < self.settings.look_up.dictionaries.len() {
+                    let folder = self.settings.look_up.dictionaries.remove(index);
+                    folio_core::dictionaries::remove(&folder, &self.paths);
+                    self.save_settings();
+                    self.dictionaries
+                        .refresh(&self.settings.look_up, &self.paths);
+                }
+            }
         }
         Task::none()
     }
@@ -932,6 +1029,7 @@ impl Folio {
                 _ => None,
             }),
             keyboard::listen().map(Message::Key),
+            speech::events().map(Message::Speech),
             iced::event::listen_with(|event, status, _| {
                 let escape = matches!(
                     event,
@@ -944,9 +1042,10 @@ impl Folio {
                     .then_some(Message::EscapeInField)
             }),
         ];
-        if self
-            .focused
-            .is_some_and(|id| self.readers.contains_key(&id))
+        if self.aloud.is_some()
+            || self
+                .focused
+                .is_some_and(|id| self.readers.contains_key(&id))
         {
             subscriptions.push(iced::time::every(clock::TICK).map(|_| Message::ReadingTick));
         }
@@ -1183,7 +1282,74 @@ impl Folio {
         if let Some(message) = outcome.app {
             tasks.push(self.player_window_update(id, message));
         }
+        if self.listening.as_ref().is_some_and(Listening::is_playing) {
+            self.pause_aloud();
+        }
         Task::batch(tasks)
+    }
+
+    /// Speaks a sentence for a reader, instead of anything heard now.
+    fn say(&mut self, id: window::Id, text: String) -> Task<Message> {
+        let mut task = Task::none();
+        let now = Instant::now();
+        if self.aloud != Some(id) {
+            self.pause_aloud();
+            if self.listening.as_ref().is_some_and(Listening::is_playing) {
+                task = self.player_update(player::Message::Toggle);
+            }
+            // From here on, time counts as listened to.
+            let seconds = self.clock.take(now);
+            self.record_reading(seconds);
+            self.aloud = Some(id);
+            self.aloud_clock.start(now);
+        }
+        self.aloud_clock.activity(now);
+        self.speech_ticket += 1;
+        let settings = &self.settings.reader.speech;
+        let voice = self.readers.get(&id).and_then(|r| r.voice(settings));
+        speech::speak(speech::Utterance {
+            ticket: self.speech_ticket,
+            text,
+            voice: voice.map(|v| v.id.clone()),
+            speed: settings.speed,
+            volume: settings.volume,
+        });
+        task
+    }
+
+    /// Stops speaking.
+    fn silence(&mut self) {
+        speech::stop();
+        self.record_aloud(true);
+        self.aloud = None;
+        // What was heard was not also read.
+        self.clock.take(Instant::now());
+    }
+
+    /// Pauses the reader that reads aloud, if any.
+    fn pause_aloud(&mut self) {
+        if let Some(reader) = self.aloud.and_then(|id| self.readers.get_mut(&id)) {
+            reader.pause_aloud();
+            self.silence();
+        }
+    }
+
+    /// Stores time spent reading aloud.
+    fn record_aloud(&mut self, ends: bool) {
+        let Some(book) = self
+            .aloud
+            .and_then(|id| self.readers.get(&id))
+            .map(|r| r.book.id)
+        else {
+            return;
+        };
+        let now = Instant::now();
+        let seconds = if ends {
+            self.aloud_clock.stop(now)
+        } else {
+            self.aloud_clock.take(now)
+        };
+        self.record_listening(book, seconds);
     }
 
     /// Messages of the player about windows and files.
@@ -1247,7 +1413,7 @@ impl Folio {
                     if book.kind == Kind::Audiobook {
                         return save(&player::in_order(&audio, &annotations));
                     }
-                    let doc = if book.kind == Kind::Pdf {
+                    let doc = if matches!(book.kind, Kind::Pdf | Kind::Comic) {
                         // Only page numbers are needed, also of a locked document.
                         folio_layout::Book::paged(book.title.clone(), 0, Vec::new())
                     } else {
@@ -1298,6 +1464,8 @@ impl Folio {
                 | reader::Message::Laid(..)
                 | reader::Message::RestoreScroll
                 | reader::Message::SearchFound(..)
+                | reader::Message::LookedUp(..)
+                | reader::Message::Aloud(AloudMessage::Ended | AloudMessage::Failed(_))
                 | reader::Message::Pdf(
                     reader::pdf::PdfMessage::Worker(..) | reader::pdf::PdfMessage::PixelRatio(_)
                 )
@@ -1305,18 +1473,17 @@ impl Folio {
         {
             self.clock.activity(Instant::now());
         }
+        // The voices are listed in the panel.
+        if matches!(
+            message,
+            reader::Message::TogglePanel(reader::Panel::Appearance)
+        ) {
+            speech::prepare();
+        }
         let book = reader.book.id;
         let outcome = reader.update(message, &mut self.settings.reader);
         if let Ok(library) = &self.library {
-            for edit in outcome.edits {
-                let stored = match &edit {
-                    Edit::Save(annotation) => library.save_annotation(book, annotation),
-                    Edit::Delete(id) => library.delete_annotation(*id),
-                };
-                if let Err(e) = stored {
-                    tracing::error!(error = %e, "could not store an annotation");
-                }
-            }
+            store_annotations(library, book, &outcome.edits);
             if outcome.finished {
                 if let Err(e) = library.set_finished(book, true) {
                     tracing::error!(error = %e, "could not mark the book finished");
@@ -1327,6 +1494,19 @@ impl Folio {
         let mut tasks = Vec::new();
         if let Some(task) = outcome.task {
             tasks.push(task.map(move |m| Message::Reader(id, m)));
+        }
+        match outcome.speech {
+            Some(Speech::Say(text)) => tasks.push(self.say(id, text)),
+            Some(Speech::Silence) if self.aloud == Some(id) => self.silence(),
+            _ => {}
+        }
+        if let Some(asked) = outcome.look_up {
+            let found =
+                self.dictionaries
+                    .look_up(&self.settings.look_up, &self.paths, asked.clone());
+            tasks.push(Task::perform(found, move |found| {
+                Message::Reader(id, reader::Message::LookedUp(asked, Arc::new(found)))
+            }));
         }
         if outcome.moved
             && let Some(reader) = self.readers.get(&id)
@@ -1375,6 +1555,18 @@ impl Folio {
     /// The reason the library could not be opened, if it could not.
     pub fn library_error(&self) -> Option<&str> {
         self.library.as_ref().err().map(String::as_str)
+    }
+}
+
+fn store_annotations(library: &Library, book: BookId, edits: &[Edit]) {
+    for edit in edits {
+        let stored = match edit {
+            Edit::Save(annotation) => library.save_annotation(book, annotation),
+            Edit::Delete(id) => library.delete_annotation(*id),
+        };
+        if let Err(e) = stored {
+            tracing::error!(error = %e, "could not store an annotation");
+        }
     }
 }
 
@@ -1445,6 +1637,14 @@ mod tests {
         assert!(matches!(
             shortcut(press("0", command())),
             Some(Message::SectionSelected(Section::Home))
+        ));
+        assert!(matches!(
+            shortcut(press("7", command())),
+            Some(Message::SectionSelected(Section::Comics))
+        ));
+        assert!(matches!(
+            shortcut(press("8", command())),
+            Some(Message::SectionSelected(Section::Unread))
         ));
         assert!(shortcut(press("9", command())).is_none());
         assert!(matches!(

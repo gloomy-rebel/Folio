@@ -16,10 +16,10 @@ use iced::widget::{
     Column, Row, button, column, container, row, scrollable, space, text, text_editor,
 };
 use iced::{
-    Alignment, Background, Border, Color, Element, Length, Padding, Point, Task, Theme, font,
+    Alignment, Background, Border, Color, Element, Length, Padding, Point, Size, Task, Theme, font,
 };
 
-use super::{Edit, FOOTER, Message, Outcome, Palette, Panel, Reader, SELECTION, TOOLBAR};
+use super::{Edit, FOOTER, Message, Outcome, Palette, Panel, Reader, SELECTION, TOOLBAR, look_up};
 
 /// Most search results listed.
 const SEARCH_LIMIT: usize = 500;
@@ -61,7 +61,7 @@ impl Placed {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Bar {
     /// The pointer when it opened.
-    at: Point,
+    pub(super) at: Point,
     /// The marked text it is about, or the selection.
     target: Option<AnnotationId>,
     /// Opened with the right button: show the whole menu.
@@ -98,6 +98,11 @@ pub(super) struct Notes {
 }
 
 impl Notes {
+    /// Lists the pages first, for comics: they have no contents.
+    pub(super) fn show_pages(&mut self) {
+        self.tab = Tab::Pages;
+    }
+
     pub(super) fn new(annotations: Vec<Annotation>) -> Self {
         Self {
             placed: annotations
@@ -230,14 +235,14 @@ impl Reader {
         };
         if let Some(pdf) = &self.pdf {
             let (first, last) = pdf.visible_pages()?;
-            let first = if settings.pdf_layout == folio_core::PdfLayout::Continuous {
+            let first = if pdf.layout() == folio_core::PdfLayout::Continuous {
                 // The page being read, not the rest of the one before it.
                 pdf.page().max(first)
             } else {
                 first
             };
             let last = last.min(first + 1);
-            let last = if settings.pdf_layout == folio_core::PdfLayout::Double {
+            let last = if pdf.layout() == folio_core::PdfLayout::Double {
                 last
             } else {
                 first
@@ -669,6 +674,7 @@ impl Reader {
                 style: MarkStyle::Highlight,
             });
         }
+        marks.extend(self.spoken_mark(chapter));
         if let Some((start, end)) = self.selection.and_then(|s| s.range()) {
             marks.push(Mark {
                 start,
@@ -682,22 +688,22 @@ impl Reader {
 
     /// Lays the bar or menu and the note editor over `screen`.
     pub(super) fn note_layers<'a>(&'a self, screen: Element<'a, Message>) -> Element<'a, Message> {
-        let bar = self.notes.bar.map(|bar| (bar.at, self.bar_view(bar)));
-        let (at, content) = match bar {
-            Some((at, (width, height, content))) => {
-                let x = (at.x - width / 2.0).clamp(8.0, (self.size.width - width - 8.0).max(8.0));
-                // Below the pointer, or above it near the bottom.
-                let below = at.y + 14.0;
-                let y = if below + height > self.size.height - 8.0 {
-                    (at.y - height - 14.0).max(8.0)
-                } else {
-                    below
-                };
-                (Point::new(x, y), Some(content))
+        let (offset, align, content) = match (&self.look_up, self.notes.bar) {
+            (Some(look_up), _) => {
+                let (above, room) = room_beside(look_up.at, look_up::HEIGHT, self.size.height);
+                let (width, content) = self.look_up_view(look_up, room);
+                let (offset, align) = beside(look_up.at, width, above, self.size);
+                (offset, align, Some(content))
             }
-            None => (Point::ORIGIN, None),
+            (None, Some(bar)) => {
+                let (width, height, content) = self.bar_view(bar);
+                let (above, _) = room_beside(bar.at, height, self.size.height);
+                let (offset, align) = beside(bar.at, width, above, self.size);
+                (offset, align, Some(content))
+            }
+            (None, None) => (Padding::ZERO, Alignment::Start, None),
         };
-        let screen = floating(screen, content, at);
+        let screen = floating(screen, content, offset, align);
         let sheet = self.notes.editor.as_ref().map(|editor| {
             let quote = self
                 .notes
@@ -729,6 +735,7 @@ impl Reader {
     }
 
     /// The bar's content with its width and height.
+    #[allow(clippy::too_many_lines)]
     fn bar_view(&self, bar: Bar) -> (f32, f32, Element<'_, Message>) {
         use NotesMessage as M;
         let marked = bar.target.and_then(|id| self.notes.get(id));
@@ -777,7 +784,12 @@ impl Reader {
             .align_y(Alignment::Center);
 
         let has_note = marked.is_some_and(|p| !p.annotation.note.is_empty());
-        let copy = self.text_to_copy().map(|_| Message::Copy);
+        let selected = self.text_to_copy();
+        let copy = selected.as_ref().map(|_| Message::Copy);
+        let look_up_label = match selected.as_deref().and_then(super::look_up::wanted) {
+            Some(text) => format!("Look Up “{}”", excerpt(&text, 18)),
+            None => "Look Up".to_owned(),
+        };
         if !bar.menu {
             let action = |label, message| {
                 button(plain(label))
@@ -786,11 +798,13 @@ impl Reader {
                     .style(borderless_button_style)
             };
             let note = if has_note { "Edit Note" } else { "Note" };
+            let look_up = copy.as_ref().map(|_| Message::LookUp);
             let mut actions = row![colors, action(note, Some(Message::Notes(M::AddNote)))]
+                .push(action("Look Up", look_up))
                 .push(action("Copy", copy))
                 .spacing(6)
                 .align_y(Alignment::Center);
-            let mut width = 290.0;
+            let mut width = 370.0;
             if let Some(p) = marked {
                 let remove = Message::Notes(M::Remove(p.annotation.id));
                 actions = actions.push(action("Remove", Some(remove)));
@@ -818,10 +832,11 @@ impl Reader {
                 false,
                 Some(Message::Notes(M::AddNote)),
             ),
+            menu_item(look_up_label, false, copy.as_ref().map(|_| Message::LookUp)),
             menu_item("Copy", false, copy),
             menu_item("Select Section", false, Some(Message::SelectSection)),
         ]
-        .width(190);
+        .width(220);
         if let Some(p) = marked {
             entries = entries.push(menu_item(
                 "Remove",
@@ -829,7 +844,7 @@ impl Reader {
                 Some(Message::Notes(M::Remove(p.annotation.id))),
             ));
         }
-        (200.0, 150.0, entries.into())
+        (230.0, 175.0, entries.into())
     }
 
     /// The panel with contents, bookmarks and notes.
@@ -841,6 +856,10 @@ impl Reader {
             ("Bookmarks", Tab::Bookmarks),
             ("Notes", Tab::Notes),
         ]);
+        // Comics are pictures: nothing to list or to mark.
+        let comic = self.is_comic();
+        let tabs =
+            tabs.filter(move |(_, value)| !comic || matches!(value, Tab::Pages | Tab::Bookmarks));
         let tabs = tabs.map(|(label, value)| {
             button(plain(label).size(text_size::CALLOUT + 1.0).center())
                 .width(Length::Fill)
@@ -1115,6 +1134,37 @@ pub enum NotesMessage {
     ClearSearch,
 }
 
+/// The gap between the pointer and what opens beside it.
+const GAP: f32 = 14.0;
+
+/// Whether something up to `height` tall goes above `at` instead of below, and how much
+/// of its height fits there: below if it fits, else where there is more room.
+fn room_beside(at: Point, height: f32, window: f32) -> (bool, f32) {
+    let below = window - 8.0 - at.y - GAP;
+    let above = at.y - GAP - TOOLBAR;
+    if height <= below || below >= above {
+        (false, height.min(below))
+    } else {
+        (true, height.min(above))
+    }
+}
+
+/// Where something `width` wide goes: beside `at`, inside the window.
+fn beside(at: Point, width: f32, above: bool, window: Size) -> (Padding, Alignment) {
+    let left = (at.x - width / 2.0).clamp(8.0, (window.width - width - 8.0).max(8.0));
+    let offset = Padding {
+        left,
+        ..Padding::ZERO
+    };
+    if above {
+        let bottom = (window.height - at.y + GAP).max(8.0);
+        (Padding { bottom, ..offset }, Alignment::End)
+    } else {
+        let top = at.y + GAP;
+        (Padding { top, ..offset }, Alignment::Start)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::{at, laid_out, laid_out_with, press, sample_book, scrolling};
@@ -1135,6 +1185,18 @@ mod tests {
     fn texts(reader: &Reader) -> Vec<&str> {
         let placed = reader.notes.placed.iter();
         placed.map(|p| p.annotation.text.as_str()).collect()
+    }
+
+    #[test]
+    fn popovers_stay_below_the_toolbar() {
+        let beside = |y, window| room_beside(Point::new(200.0, y), 340.0, window);
+        assert_eq!(beside(100.0, 780.0), (false, 340.0));
+        assert_eq!(beside(700.0, 780.0), (true, 340.0));
+        // In a low window neither side has room for all of it.
+        let (above, room) = beside(250.0, 420.0);
+        assert!(above && (room - 184.0).abs() < 0.1);
+        let (above, room) = beside(120.0, 420.0);
+        assert!(!above && (room - 278.0).abs() < 0.1);
     }
 
     #[test]

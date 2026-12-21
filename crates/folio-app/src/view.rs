@@ -91,6 +91,8 @@ fn kind_label(kind: Kind) -> &'static str {
         Kind::Epub => "Book",
         Kind::Pdf => "PDF",
         Kind::Audiobook => "Audiobook",
+        Kind::Comic => "Comic",
+        Kind::Text => "Text",
     }
 }
 
@@ -807,6 +809,7 @@ impl Folio {
                 secondary("Reading time is measured and kept on this computer only."),
             ]
             .spacing(4),
+            self.dictionaries_settings(),
             column![
                 heading("Library Location", text_size::BODY),
                 secondary(self.paths.data_dir.display().to_string()),
@@ -820,6 +823,63 @@ impl Folio {
         .spacing(18)
         .into()
     }
+}
+
+impl Folio {
+    fn dictionaries_settings(&self) -> Element<'_, Message> {
+        let rows = &self.dictionaries.rows;
+        let mut list = column![].spacing(6);
+        for (i, row) in rows.iter().enumerate() {
+            let words = row
+                .words
+                .map_or_else(String::new, |n| format!("{} words", group_digits(n)));
+            list = list.push(
+                row![
+                    column![body(row.name.as_str()), secondary(words)]
+                        .spacing(1)
+                        .width(Length::Fill),
+                    push_button("↑", (i > 0).then_some(Message::MoveDictionary(i, true))),
+                    push_button(
+                        "↓",
+                        (i + 1 < rows.len()).then_some(Message::MoveDictionary(i, false))
+                    ),
+                    push_button("Remove", Some(Message::RemoveDictionary(i))),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            );
+        }
+        let note = if rows.is_empty() {
+            "Folio doesn't come with a dictionary. Add a free StarDict dictionary: its .ifo \
+             file, or a .zip or .tar.gz archive of it."
+        } else {
+            "Look Up searches these dictionaries in this order, on this computer only."
+        };
+        column![
+            row![
+                heading("Dictionaries", text_size::BODY).width(Length::Fill),
+                push_button("Add Dictionary…", Some(Message::AddDictionary)),
+            ]
+            .align_y(Alignment::Center),
+            list,
+            secondary(note),
+        ]
+        .spacing(6)
+        .into()
+    }
+}
+
+/// 147306 → "147,306".
+fn group_digits(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 #[cfg(test)]

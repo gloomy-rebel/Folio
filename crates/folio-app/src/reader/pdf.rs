@@ -72,6 +72,8 @@ pub struct Place {
     /// How far down the page, from 0 to 1.
     down: f32,
     zoom: Zoom,
+    /// The reading direction chosen for a comic: right to left or not.
+    right_to_left: Option<bool>,
 }
 
 impl fmt::Display for Place {
@@ -81,6 +83,11 @@ impl fmt::Display for Place {
             Zoom::Width => f.write_str("width"),
             Zoom::Page => f.write_str("page"),
             Zoom::Scale(scale) => write!(f, "{scale:.4}"),
+        }?;
+        match self.right_to_left {
+            Some(true) => f.write_str("/rtl"),
+            Some(false) => f.write_str("/ltr"),
+            None => Ok(()),
         }
     }
 }
@@ -100,6 +107,11 @@ impl FromStr for Place {
                 "page" => Zoom::Page,
                 scale => Zoom::Scale(finite(scale)?.clamp(*SCALES.start(), *SCALES.end())),
             },
+            right_to_left: match parts.next() {
+                Some("rtl") => Some(true),
+                Some("ltr") => Some(false),
+                _ => None,
+            },
         })
     }
 }
@@ -117,6 +129,8 @@ pub enum PdfMessage {
     /// Zooms by a factor around the middle of the view.
     ZoomBy(f32),
     SetLayout(PdfLayout),
+    /// Reads a comic right to left (`true`) or left to right.
+    SetDirection(bool),
     /// Goes to a page, so many points down.
     Jump(usize, f32),
     /// The thumbnails were scrolled to this offset.
@@ -182,8 +196,16 @@ enum State {
 
 /// The view of an open PDF.
 #[derive(Debug)]
+#[allow(clippy::struct_excessive_bools)] // independent of each other
 pub struct PdfView {
     viewer: Option<Viewer>,
+    /// The pages are those of a comic.
+    comic: bool,
+    /// The direction the document asks for, and the one chosen instead.
+    right_to_left: bool,
+    direction: Option<bool>,
+    /// The first page of every spread of two pages.
+    spreads: Vec<usize>,
     ticket: u64,
     state: State,
     password: String,
@@ -207,6 +229,8 @@ pub struct PdfView {
     thumbnails_shown: Option<f32>,
     /// Text of the pages around the view.
     texts: HashMap<usize, PageText>,
+    /// How many pages, from the first, the document has the text of.
+    known: usize,
     asked: Vec<Request>,
     asked_texts: Vec<usize>,
     clock: u64,
@@ -222,17 +246,22 @@ pub struct PdfView {
 }
 
 impl PdfView {
-    pub(super) fn new(location: Option<&str>) -> Self {
+    pub(super) fn new(location: Option<&str>, comic: bool) -> Self {
         let start: Option<Place> = location.and_then(|l| l.parse().ok());
+        let fitted = if comic { Zoom::Page } else { Zoom::Width };
         Self {
             viewer: None,
+            comic,
+            right_to_left: false,
+            direction: start.and_then(|s| s.right_to_left),
+            spreads: Vec::new(),
             ticket: 0,
             state: State::Opening,
             password: String::new(),
             sizes: Vec::new(),
             tops: Vec::new(),
             layout: PdfLayout::default(),
-            zoom: start.map_or(Zoom::Width, |s| s.zoom),
+            zoom: start.map_or(fitted, |s| s.zoom),
             shown: 0,
             rows: Vec::new(),
             sheet: Size::ZERO,
@@ -244,6 +273,7 @@ impl PdfView {
             thumbnails: HashMap::new(),
             thumbnails_shown: None,
             texts: HashMap::new(),
+            known: 0,
             asked: Vec::new(),
             asked_texts: Vec::new(),
             clock: 0,
@@ -263,7 +293,7 @@ impl PdfView {
         self.state = State::Opening;
         let (sender, receiver) = mpsc::unbounded();
         let password = (!password.is_empty()).then_some(password);
-        self.viewer = Some(Viewer::open(path, password, move |event| {
+        let report = move |event| {
             let work = match event {
                 Event::Opened(result) => Work::Opened(result),
                 Event::Picture(request, picture) => {
@@ -273,7 +303,12 @@ impl PdfView {
                 Event::Plain(page, text) => Work::Plain(page, text),
             };
             sender.unbounded_send(work).is_ok()
-        }));
+        };
+        self.viewer = Some(if self.comic {
+            Viewer::comic(path, report)
+        } else {
+            Viewer::open(path, password, report)
+        });
         Task::run(receiver, move |work| {
             Message::Pdf(PdfMessage::Worker(ticket, work))
         })
@@ -283,6 +318,45 @@ impl PdfView {
         self.state == State::Open && !self.sizes.is_empty()
     }
 
+    /// Whether the pages are those of a comic.
+    pub(super) fn is_comic(&self) -> bool {
+        self.comic
+    }
+
+    pub(super) fn layout(&self) -> PdfLayout {
+        self.layout
+    }
+
+    /// Whether pages follow each other from right to left.
+    pub(super) fn reads_right_to_left(&self) -> bool {
+        self.direction.unwrap_or(self.right_to_left)
+    }
+
+    /// The layout the settings ask for.
+    pub(super) fn wanted_layout(&self, settings: &ReaderSettings) -> PdfLayout {
+        if self.comic {
+            settings.comic_layout
+        } else {
+            settings.pdf_layout
+        }
+    }
+
+    /// Spreads start after the cover; a wide page stands alone.
+    fn find_spreads(&mut self) {
+        let wide = |p: usize| self.sizes[p].width > self.sizes[p].height * 1.1;
+        let mut spreads = Vec::new();
+        let mut page = 0;
+        while page < self.sizes.len() {
+            spreads.push(page);
+            page += if page == 0 || wide(page) || page + 1 >= self.sizes.len() || wide(page + 1) {
+                1
+            } else {
+                2
+            };
+        }
+        self.spreads = spreads;
+    }
+
     /// The pages shown together with `page`.
     fn together(&self, page: usize) -> Range<usize> {
         let last = self.sizes.len();
@@ -290,10 +364,11 @@ impl PdfView {
             PdfLayout::Continuous => 0..last,
             PdfLayout::Single => page..(page + 1).min(last),
             // The first page stands alone, like a cover: 1, 2–3, 4–5…
-            PdfLayout::Double if page == 0 => 0..1.min(last),
             PdfLayout::Double => {
-                let first = (page - 1) / 2 * 2 + 1;
-                first..(first + 2).min(last)
+                let at = self.spreads.partition_point(|s| *s <= page).max(1) - 1;
+                let first = self.spreads.get(at).copied().unwrap_or(page).min(page);
+                let end = self.spreads.get(at + 1).copied().unwrap_or(first + 1);
+                first..end.min(last).max(first + 1).min(last)
             }
         }
     }
@@ -317,6 +392,11 @@ impl PdfView {
         } else {
             let height = pages.clone().map(|p| size(p).height).fold(0.0, f32::max);
             let mut x = MARGIN;
+            let pages: Vec<usize> = if self.reads_right_to_left() {
+                pages.rev().collect()
+            } else {
+                pages.collect()
+            };
             for p in pages {
                 let y = MARGIN + (height - size(p).height) / 2.0;
                 self.rows
@@ -402,6 +482,7 @@ impl PdfView {
             page,
             down: down.clamp(-0.2, 1.0),
             zoom: self.zoom,
+            right_to_left: self.direction,
         }
     }
 
@@ -456,6 +537,43 @@ impl PdfView {
         }
     }
 
+    /// Where the text on screen starts.
+    pub(super) fn top(&self) -> Locator {
+        let place = self.place();
+        if place.down <= 0.02 {
+            return Locator::chapter(place.page);
+        }
+        self.locator_at(Point::new(0.0, 4.0))
+            .unwrap_or(Locator::chapter(place.page))
+    }
+
+    /// Whether a text position is on screen, well above the bottom edge.
+    pub(super) fn shows(&self, at: Locator) -> bool {
+        let visible = self.rows.get(self.visible()).unwrap_or_default();
+        let Some((_, r)) = visible.iter().find(|(page, _)| *page == at.chapter) else {
+            return false;
+        };
+        let Some(line) = self.line(at.chapter, at.offset) else {
+            // Its line is not known yet, but its page is there.
+            return true;
+        };
+        let y = self.on_view(*r).y + line * self.scale;
+        // A page shown whole has nothing further down to go to.
+        let bottom = self.on_view(*r).y + r.height * self.scale;
+        y >= -1.0 && (y <= self.view.height * 0.88 || bottom <= self.view.height + 1.0)
+    }
+
+    /// The side of the view a click turns the page to: right (`true`) or left.
+    fn side_clicked(&self, x: f32) -> Option<bool> {
+        let part = x / self.view.width.max(1.0);
+        (!(0.35..=0.65).contains(&part)).then_some(part > 0.5)
+    }
+
+    /// Whether the text of every page has arrived.
+    pub(super) fn knows_all_text(&self) -> bool {
+        self.known >= self.sizes.len()
+    }
+
     /// How far down its page the line with a text offset is.
     fn line(&self, page: usize, offset: usize) -> Option<f32> {
         let places = &self.texts.get(&page)?.places;
@@ -488,6 +606,11 @@ impl PdfView {
         if layout != self.layout {
             self.change(|v| v.layout = layout);
         }
+    }
+
+    fn set_direction(&mut self, right_to_left: bool) {
+        self.touched = true;
+        self.change(|v| v.direction = Some(right_to_left));
     }
 
     /// Zooms, keeping what is under `at` in place.
@@ -871,9 +994,14 @@ impl Reader {
                 PdfMessage::SetZoom(zoom) => pdf.set_zoom(zoom),
                 PdfMessage::ZoomBy(factor) => pdf.zoom_by(factor, pdf.view_center()),
                 PdfMessage::SetLayout(layout) => {
-                    settings.pdf_layout = layout;
+                    if pdf.comic {
+                        settings.comic_layout = layout;
+                    } else {
+                        settings.pdf_layout = layout;
+                    }
                     outcome.settings_changed = true;
                 }
+                PdfMessage::SetDirection(right_to_left) => pdf.set_direction(right_to_left),
                 PdfMessage::Jump(page, down) => {
                     self.panel = None;
                     pdf.jump(page, down);
@@ -894,7 +1022,9 @@ impl Reader {
                 pdf.state = State::Open;
                 pdf.sizes = info.sizes.iter().map(|(w, h)| Size::new(*w, *h)).collect();
                 pdf.tops = info.outline.iter().map(|e| e.top).collect();
-                pdf.layout = settings.pdf_layout;
+                pdf.right_to_left = info.right_to_left;
+                pdf.layout = pdf.wanted_layout(settings);
+                pdf.find_spreads();
                 let contents = info
                     .outline
                     .into_iter()
@@ -914,6 +1044,7 @@ impl Reader {
                     page: 0,
                     down: -0.02,
                     zoom: pdf.zoom,
+                    right_to_left: pdf.direction,
                 });
                 pdf.resize(self.size);
                 pdf.arrange();
@@ -952,6 +1083,10 @@ impl Reader {
                         .extend(moved.into_iter().map(|a| Edit::Save(Box::new(a))));
                     outcome.task = self.repeat_search();
                 }
+                if let Some(pdf) = &mut self.pdf {
+                    pdf.known = page + 1;
+                }
+                self.text_arrived(settings, outcome);
             }
         }
     }
@@ -985,7 +1120,12 @@ impl Reader {
                     return None;
                 }
                 if clicked && !on_text && self.drag.as_ref()?.press.link.is_none() {
-                    self.drag = None;
+                    let at = self.drag.take()?.press.position;
+                    if pdf.comic
+                        && let Some(right) = pdf.side_clicked(at.x)
+                    {
+                        pdf.turn(right != pdf.reads_right_to_left());
+                    }
                     return None;
                 }
                 return self.pointer(Pointer::Release, settings);
@@ -1031,7 +1171,7 @@ impl Reader {
         if let Some(pdf) = &mut self.pdf
             && pdf.is_open()
         {
-            pdf.set_layout(settings.pdf_layout);
+            pdf.set_layout(pdf.wanted_layout(settings));
             let pages = self.panel == Some(super::Panel::Contents) && self.notes.shows_pages();
             if !pages {
                 pdf.thumbnails_shown = None;
@@ -1061,7 +1201,11 @@ impl Reader {
     }
 
     /// The view settings of a PDF.
-    pub(super) fn pdf_panel<'a>(pdf: &PdfView, settings: &ReaderSettings) -> Element<'a, Message> {
+    pub(super) fn pdf_panel<'a>(
+        &self,
+        pdf: &PdfView,
+        settings: &ReaderSettings,
+    ) -> Element<'a, Message> {
         let label = |s: &'static str| {
             text(s)
                 .size(text_size::CALLOUT)
@@ -1089,10 +1233,22 @@ impl Reader {
         let layout = |name, value| {
             choice(
                 name,
-                settings.pdf_layout == value,
+                pdf.wanted_layout(settings) == value,
                 PdfMessage::SetLayout(value),
             )
         };
+        let rtl = pdf.reads_right_to_left();
+        let direction = pdf.is_comic().then(|| {
+            column![
+                label("Reading"),
+                row![
+                    choice("Left to Right", !rtl, PdfMessage::SetDirection(false)),
+                    choice("Right to Left", rtl, PdfMessage::SetDirection(true)),
+                ]
+                .spacing(6),
+            ]
+            .spacing(10)
+        });
         let zoom = |name, value: Zoom| choice(name, pdf.zoom == value, PdfMessage::SetZoom(value));
         column![
             label("Pages"),
@@ -1121,6 +1277,8 @@ impl Reader {
             ]
             .align_y(Alignment::Center),
         ]
+        .push(direction)
+        .push(self.aloud_settings(settings))
         .spacing(10)
         .width(300)
         .into()
@@ -1543,16 +1701,18 @@ mod tests {
     use super::*;
 
     fn view(pages: &[(f32, f32)], layout: PdfLayout) -> PdfView {
-        let mut pdf = PdfView::new(None);
+        let mut pdf = PdfView::new(None, false);
         pdf.state = State::Open;
         pdf.sizes = pages.iter().map(|(w, h)| Size::new(*w, *h)).collect();
         pdf.layout = layout;
+        pdf.find_spreads();
         pdf.resize(Size::new(1000.0, 700.0 + TOOLBAR + FOOTER));
         pdf.arrange();
         pdf.restore(Place {
             page: 0,
             down: 0.0,
             zoom: Zoom::Width,
+            right_to_left: None,
         });
         pdf
     }
@@ -1594,6 +1754,7 @@ mod tests {
                 page: 1,
                 top: 400.0,
             }],
+            right_to_left: false,
         })));
         let text = "Line one\nLine two";
         for page in 0..pages {
@@ -1679,6 +1840,36 @@ mod tests {
         act(&mut reader, &mut settings, click(margin, 1));
         act(&mut reader, &mut settings, Action::Release);
         assert_eq!(reader.selected_text(), None);
+    }
+
+    #[test]
+    fn reading_aloud_waits_for_the_text() {
+        use super::super::aloud::{AloudMessage, Speech};
+        let (mut reader, mut settings) = reader(3);
+        let mut act = |reader: &mut Reader, message| {
+            reader.update(Message::Aloud(message), &mut settings).speech
+        };
+        let words = Some(Speech::Say("Line one Line two".into()));
+        assert_eq!(act(&mut reader, AloudMessage::Toggle), words);
+        // The text of the next page has not arrived yet.
+        reader.pdf.as_mut().unwrap().known = 1;
+        let Document::Ready(doc) = &mut reader.document else {
+            unreachable!()
+        };
+        let doc = std::sync::Arc::make_mut(doc);
+        doc.set_page_text(1, String::new());
+        doc.set_page_text(2, String::new());
+        assert_eq!(act(&mut reader, AloudMessage::Ended), Some(Speech::Silence));
+        assert!(reader.is_reading_aloud(), "it goes on by itself");
+        let mut settings = ReaderSettings::default();
+        let mut arrive = |page, text: &str| {
+            let work = Work::Plain(page, text.into());
+            let message = Message::Pdf(PdfMessage::Worker(0, work));
+            reader.update(message, &mut settings).speech
+        };
+        assert_eq!(arrive(1, ""), Some(Speech::Silence), "a page without text");
+        assert_eq!(arrive(2, "The end."), Some(Speech::Say("The end.".into())));
+        assert_eq!(reader.pdf.as_ref().unwrap().page(), 2, "its page is shown");
     }
 
     #[test]
@@ -1773,15 +1964,75 @@ mod tests {
     }
 
     #[test]
+    fn wide_pages_stand_alone_in_spreads() {
+        let (tall, wide) = ((600.0, 800.0), (1200.0, 800.0));
+        let pdf = view(
+            &[tall, tall, tall, wide, tall, tall, tall],
+            PdfLayout::Double,
+        );
+        assert_eq!(pdf.spreads, [0, 1, 3, 4, 6]);
+        assert_eq!(pdf.together(2), 1..3);
+        assert_eq!(pdf.together(3), 3..4);
+        assert_eq!(pdf.together(5), 4..6);
+        assert_eq!(pdf.together(6), 6..7);
+    }
+
+    #[test]
+    fn comics_can_read_right_to_left() {
+        let mut pdf = view(&[(600.0, 800.0); 5], PdfLayout::Double);
+        pdf.comic = true;
+        pdf.jump(1, 0.0);
+        let x = |pdf: &PdfView, page| pdf.rows.iter().find(|(p, _)| *p == page).unwrap().1.x;
+        assert!(x(&pdf, 1) < x(&pdf, 2));
+        pdf.right_to_left = true;
+        pdf.jump(1, 0.0);
+        assert!(x(&pdf, 1) > x(&pdf, 2), "the first page is on the right");
+        pdf.set_direction(false);
+        assert!(x(&pdf, 1) < x(&pdf, 2));
+        let stored: Place = pdf.location().unwrap().parse().unwrap();
+        assert_eq!(stored.right_to_left, Some(false));
+        assert!(!PdfView::new(pdf.location().as_deref(), true).reads_right_to_left());
+    }
+
+    #[test]
+    fn clicking_a_side_turns_a_comic() {
+        let (mut reader, mut settings) = reader(4);
+        reader.pdf.as_mut().unwrap().comic = true;
+        settings.comic_layout = PdfLayout::Single;
+        reader.refresh_pdf(&settings);
+        let mut click_at = |reader: &mut Reader, x: f32| {
+            act(reader, &mut settings, click(Point::new(x, 650.0), 1));
+            act(reader, &mut settings, Action::Release);
+            reader.pdf.as_ref().unwrap().page()
+        };
+        assert_eq!(click_at(&mut reader, 950.0), 1);
+        assert_eq!(click_at(&mut reader, 500.0), 1, "the middle does nothing");
+        assert_eq!(click_at(&mut reader, 950.0), 2);
+        assert_eq!(click_at(&mut reader, 50.0), 1);
+        reader.pdf.as_mut().unwrap().set_direction(true);
+        assert_eq!(click_at(&mut reader, 50.0), 2);
+    }
+
+    #[test]
     fn places_round_trip() {
         for zoom in [Zoom::Width, Zoom::Page, Zoom::Scale(1.25)] {
-            let place = Place {
-                page: 12,
-                down: 0.5,
-                zoom,
-            };
-            assert_eq!(place.to_string().parse(), Ok(place));
+            for right_to_left in [None, Some(true), Some(false)] {
+                let place = Place {
+                    page: 12,
+                    down: 0.5,
+                    zoom,
+                    right_to_left,
+                };
+                assert_eq!(place.to_string().parse(), Ok(place));
+            }
         }
+        assert_eq!(
+            "pdf:3/0.0000/page"
+                .parse::<Place>()
+                .map(|p| p.right_to_left),
+            Ok(None),
+            "places stored by Folio 0.9 still read"
+        );
         for bad in [
             "epub:1/2/3",
             "pdf:",

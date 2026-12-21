@@ -21,6 +21,8 @@ pub enum Section {
     Audiobooks,
     /// PDF documents only.
     Pdfs,
+    /// Comic book archives only.
+    Comics,
     /// Items that have never been opened.
     Unread,
     /// A user collection.
@@ -37,13 +39,14 @@ pub struct EmptyCopy {
 
 impl Section {
     /// The library sections, in sidebar order.
-    pub const LIBRARY: [Section; 7] = [
+    pub const LIBRARY: [Section; 8] = [
         Section::All,
         Section::WantToRead,
         Section::Finished,
         Section::Books,
         Section::Audiobooks,
         Section::Pdfs,
+        Section::Comics,
         Section::Unread,
     ];
 
@@ -57,6 +60,7 @@ impl Section {
             Section::Books => "Books",
             Section::Audiobooks => "Audiobooks",
             Section::Pdfs => "PDFs",
+            Section::Comics => "Comics",
             Section::Unread => "Unread",
             Section::Collection(_) => "Collection",
         }
@@ -72,6 +76,7 @@ impl Section {
             Section::Books => Icon::Book,
             Section::Audiobooks => Icon::Headphones,
             Section::Pdfs => Icon::Document,
+            Section::Comics => Icon::Comic,
             Section::Unread => Icon::OpenBook,
             Section::Collection(_) => Icon::List,
         }
@@ -86,6 +91,7 @@ impl Section {
             Section::Books => Filter::Books,
             Section::Audiobooks => Filter::Audiobooks,
             Section::Pdfs => Filter::Pdfs,
+            Section::Comics => Filter::Comics,
             Section::Unread => Filter::Unread,
             Section::Collection(id) => Filter::Collection(id),
         }
@@ -101,11 +107,11 @@ impl Section {
         let (title, message) = match self {
             Section::Home => (
                 "Welcome to Folio",
-                "Add EPUB books, PDFs and audiobooks with the + button or by dropping files on this window.",
+                "Add books, PDFs, audiobooks, comics and text files with the + button or by dropping files on this window.",
             ),
             Section::All => (
                 "Your Library Is Empty",
-                "Add EPUB books, PDFs and audiobooks with the + button or by dropping files on this window.",
+                "Add books, PDFs, audiobooks, comics and text files with the + button or by dropping files on this window.",
             ),
             Section::WantToRead => (
                 "Nothing on Your List",
@@ -115,12 +121,16 @@ impl Section {
                 "No Finished Books",
                 "Books you finish reading or listening to are collected here.",
             ),
-            Section::Books => ("No Books", "EPUB books in your library will appear here."),
+            Section::Books => (
+                "No Books",
+                "EPUB books and text files in your library will appear here.",
+            ),
             Section::Audiobooks => (
                 "No Audiobooks",
-                "M4B, MP3, FLAC and Ogg audiobooks in your library will appear here.",
+                "M4B, MP3, FLAC, Ogg and Opus audiobooks in your library will appear here.",
             ),
             Section::Pdfs => ("No PDFs", "PDF documents in your library will appear here."),
+            Section::Comics => ("No Comics", "CBZ comics in your library will appear here."),
             Section::Unread => (
                 "Nothing Unread",
                 "Books and audiobooks you haven't opened yet will appear here.",
