@@ -1,6 +1,8 @@
 //! Floating surfaces: modal sheets, pull-down menus and toasts.
 
-use iced::widget::{button, column, container, mouse_area, opaque, row, space, stack, text};
+use iced::widget::{
+    button, column, container, mouse_area, opaque, row, scrollable, space, stack, text,
+};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Theme, Vector};
 
 use crate::icon::{Icon, icon};
@@ -54,11 +56,12 @@ pub fn modal<'a, Message: Clone + 'a>(
     on_dismiss: Message,
 ) -> Element<'a, Message> {
     let overlay = sheet.map(|sheet| {
-        let panel = container(sheet).padding(20).style(panel_style);
+        let panel = container(fitting(sheet, 20.0)).style(panel_style);
         opaque(
             mouse_area(
                 container(opaque(panel))
                     .center(Length::Fill)
+                    .padding(16)
                     .style(|theme: &Theme| container::Style {
                         background: Some(Background::Color(Color {
                             a: if tokens(theme).is_dark { 0.45 } else { 0.25 },
@@ -71,6 +74,18 @@ pub fn modal<'a, Message: Clone + 'a>(
         )
     });
     layered(base, overlay)
+}
+
+/// `content` with `padding` around it, scrolling when the window is too low for it.
+/// The scroll bar runs in the padding.
+fn fitting<'a, Message: 'a>(content: Element<'a, Message>, padding: f32) -> Element<'a, Message> {
+    let bar = scrollable::Scrollbar::new()
+        .width(4)
+        .margin(3)
+        .scroller_width(4);
+    scrollable(container(content).padding(padding))
+        .direction(scrollable::Direction::Vertical(bar))
+        .into()
 }
 
 /// Shows a pull-down `menu`, if any, near the top-right corner of `base`, `offset`
@@ -112,7 +127,7 @@ pub fn popover<'a, Message: Clone + 'a>(
     on_dismiss: Message,
 ) -> Element<'a, Message> {
     let overlay = panel.map(|panel| {
-        let panel = container(panel).padding(12).style(panel_style);
+        let panel = container(fitting(panel, 12.0)).style(panel_style);
         opaque(
             mouse_area(
                 container(opaque(panel))
@@ -128,22 +143,20 @@ pub fn popover<'a, Message: Clone + 'a>(
     layered(base, overlay)
 }
 
-/// Shows a small `panel`, if any, above `base` with its corner at `at`. Everything
-/// around it stays usable.
+/// Shows a small `panel`, if any, above `base`, at the top or bottom left of the area
+/// that `offset` leaves. Everything around it stays usable.
 pub fn floating<'a, Message: Clone + 'a>(
     base: impl Into<Element<'a, Message>>,
     panel: Option<Element<'a, Message>>,
-    at: iced::Point,
+    offset: Padding,
+    align: Alignment,
 ) -> Element<'a, Message> {
     let overlay = panel.map(|panel| {
         container(opaque(container(panel).padding(5).style(panel_style)))
             .width(Length::Fill)
             .height(Length::Fill)
-            .padding(Padding {
-                top: at.y,
-                left: at.x,
-                ..Padding::ZERO
-            })
+            .align_y(align)
+            .padding(offset)
             .into()
     });
     layered(base, overlay)
@@ -151,7 +164,7 @@ pub fn floating<'a, Message: Clone + 'a>(
 
 /// A menu entry with an optional check mark. `on_press` of `None` disables it.
 pub fn menu_item<'a, Message: Clone + 'a>(
-    label: &'a str,
+    label: impl text::IntoFragment<'a>,
     checked: bool,
     on_press: Option<Message>,
 ) -> Element<'a, Message> {

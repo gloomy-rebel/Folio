@@ -42,11 +42,14 @@ pub enum Icon {
     Loud,
     Moon,
     Pencil,
+    Comic,
+    Speaker,
+    Stop,
 }
 
 impl Icon {
     /// Every icon, for galleries and tests.
-    pub const ALL: [Icon; 30] = [
+    pub const ALL: [Icon; 33] = [
         Icon::Home,
         Icon::Library,
         Icon::Bookmark,
@@ -77,6 +80,9 @@ impl Icon {
         Icon::Loud,
         Icon::Moon,
         Icon::Pencil,
+        Icon::Comic,
+        Icon::Speaker,
+        Icon::Stop,
     ];
 
     /// The SVG path data of the icon.
@@ -137,6 +143,13 @@ impl Icon {
             }
             Icon::Moon => r#"<path d="M19.5 14.2A8 8 0 0 1 9.8 4.5a8 8 0 1 0 9.7 9.7z"/>"#,
             Icon::Pencil => r#"<path d="m5 19 1-4L16.5 4.5l3 3L9 18z"/><path d="m14.5 6.5 3 3"/>"#,
+            Icon::Comic => {
+                r#"<rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M13 4v8M3.5 12h17M9 12v8"/>"#
+            }
+            Icon::Speaker => {
+                r#"<path d="M4 9.5h3.5l4.5-4v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/>"#
+            }
+            Icon::Stop => r#"<rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/>"#,
             Icon::Plus => r#"<path d="M12 5v14M5 12h14"/>"#,
             Icon::Search => {
                 r#"<circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 4.5 4.5"/>"#

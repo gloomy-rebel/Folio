@@ -1,6 +1,6 @@
 //! Buttons, search field and segmented control.
 
-use iced::widget::{button, container, row, text, text_input};
+use iced::widget::{button, container, overlay, pick_list, row, text, text_input};
 use iced::{Alignment, Background, Border, Element, Length, Shadow, Theme, Vector, font};
 
 use crate::icon::{Icon, icon};
@@ -57,6 +57,35 @@ pub fn push_button_style(theme: &Theme, status: button::Status) -> button::Style
             blur_radius: 1.0,
         },
         snap: true,
+    }
+}
+
+/// Style of a pop-up button that offers a list of choices.
+pub fn pick_list_style(theme: &Theme, _status: pick_list::Status) -> pick_list::Style {
+    let t = tokens(theme);
+    pick_list::Style {
+        text_color: t.label,
+        placeholder_color: t.secondary_label,
+        handle_color: t.secondary_label,
+        background: Background::Color(t.control),
+        border: Border::default()
+            .rounded(radius::CONTROL)
+            .width(0.5)
+            .color(t.control_border),
+    }
+}
+
+/// Style of the list of a pop-up button.
+pub fn pick_list_menu_style(theme: &Theme) -> overlay::menu::Style {
+    let t = tokens(theme);
+    let panel = crate::overlay::panel_style(theme);
+    overlay::menu::Style {
+        background: panel.background.unwrap_or(Background::Color(t.control)),
+        border: panel.border,
+        text_color: t.label,
+        selected_text_color: t.on_accent,
+        selected_background: Background::Color(t.accent),
+        shadow: panel.shadow,
     }
 }
 
