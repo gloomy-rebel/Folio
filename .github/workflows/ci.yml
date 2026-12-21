@@ -25,7 +25,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libasound2-dev
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libasound2-dev libspeechd-dev libclang-dev
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked --features folio-app/opus
       - name: Fetch PDFium
