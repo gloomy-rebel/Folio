@@ -4,6 +4,35 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.0] - 2026-12-21
+
+### Added
+
+- **app:** Read Aloud (⌘⇧R) for books, text files and PDFs with the system's voices; the spoken sentence is highlighted and the pages follow, with controls to pause, skip sentences and change the speed
+- **app:** choose the voice for each language and the speed under **Aa**; listening counts towards reading goals
+- **app:** Look Up shows a word in your own dictionaries, from the context menu or the selection bar, with a button to search the web instead
+- **app:** add, order and remove StarDict dictionaries in Settings
+- **app:** comic reader with single and two pages, zoom, thumbnails, bookmarks and right-to-left reading, remembered for each comic
+- **app:** Comics section in the library (⌘7; Unread moved to ⌘8)
+- **core:** import CBZ comics and plain-text files, also from the watched folder
+- **formats:** CBZ comics with `ComicInfo.xml` details, and StarDict dictionaries
+- **formats:** plain-text books with encoding detection and chapters; the Project Gutenberg licence moves to the back
+- **layout:** find sentences in a book
+
+### Changed
+
+- **app:** building on Linux needs `libspeechd-dev` and `libclang-dev`
+
+### Fixed
+
+- **app:** the Settings sheet and the **Aa** panel scroll in low windows instead of being cut off
+- **app:** the selection bar closes when the window is resized, as the text below it moves
+
+### Notes
+
+- Folio comes without a dictionary; Look Up needs one added in Settings
+- Read Aloud on Linux needs Speech Dispatcher with a voice installed
+
 ## [0.9.0] - 2026-12-18
 
 ### Added
