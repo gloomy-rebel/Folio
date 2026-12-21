@@ -19,6 +19,9 @@ folio-layout = { path = "crates/folio-layout" }
 iced = { version = "0.14", features = ["svg", "image", "advanced", "tokio"] }
 anyhow = "1"
 blake3 = "1.8"
+chardetng = "1"
+encoding_rs = "0.8"
+flate2 = "1"
 directories = "6"
 html5ever = "0.40"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
@@ -37,6 +40,7 @@ symphonia = { version = "0.6.1", features = ["aac", "alac", "flac", "isomp4", "m
 symphonia-adapter-libopus = "0.3"
 tempfile = "3"
 thiserror = "2"
+tts = "0.26"
 time = { version = "0.3", features = ["serde", "formatting"] }
 toml = "1"
 uuid = { version = "1", features = ["v4", "serde"] }

@@ -1,4 +1,4 @@
-//! PDF documents, read with PDFium.
+//! PDF documents, read with PDFium, and comics, shown the same way.
 //!
 //! PDFium documents belong to one thread, so every open document has a worker
 //! thread of its own: a [`Viewer`] tells it what is needed, most urgent first, and
@@ -63,6 +63,8 @@ pub struct Info {
     pub sizes: Vec<(f32, f32)>,
     /// The outline, in order.
     pub outline: Vec<OutlineEntry>,
+    /// Whether pages read right to left.
+    pub right_to_left: bool,
 }
 
 /// A picture of a page or of a part of it.
@@ -143,22 +145,51 @@ impl Viewer {
     pub fn open(
         path: PathBuf,
         password: Option<String>,
+        report: impl FnMut(Event) -> bool + Send + 'static,
+    ) -> Self {
+        Self::start(
+            move || {
+                let opened = open(&path, password.as_deref());
+                drop(password);
+                let document = Pdf(opened?);
+                Ok((info(&document.0), Box::new(document) as Box<dyn Pages>))
+            },
+            report,
+        )
+    }
+
+    /// Opens the comic at `path` in the background, as pages without text.
+    pub fn comic(path: PathBuf, report: impl FnMut(Event) -> bool + Send + 'static) -> Self {
+        Self::start(
+            move || {
+                let comic = crate::comic::Comic::open(&path)
+                    .map_err(|e| OpenError::Damaged(e.to_string()))?;
+                let mut pages = crate::comic::Pages::new(comic);
+                let info = Info {
+                    sizes: pages.sizes(),
+                    outline: Vec::new(),
+                    right_to_left: pages.right_to_left(),
+                };
+                Ok((info, Box::new(pages) as Box<dyn Pages>))
+            },
+            report,
+        )
+    }
+
+    fn start(
+        open: impl FnOnce() -> Result<(Info, Box<dyn Pages>), OpenError> + Send + 'static,
         mut report: impl FnMut(Event) -> bool + Send + 'static,
     ) -> Self {
         let shared = Shared::default();
         let jobs = Arc::clone(&shared);
-        std::thread::spawn(move || {
-            let opened = open(&path, password.as_deref());
-            drop(password);
-            match opened {
-                Ok(document) => {
-                    if report(Event::Opened(Ok(info(&document)))) {
-                        work(&document, &jobs, &mut report);
-                    }
+        std::thread::spawn(move || match open() {
+            Ok((info, mut pages)) => {
+                if report(Event::Opened(Ok(info))) {
+                    work(pages.as_mut(), &jobs, &mut report);
                 }
-                Err(error) => {
-                    report(Event::Opened(Err(error)));
-                }
+            }
+            Err(error) => {
+                report(Event::Opened(Err(error)));
             }
         });
         Self { shared }
@@ -191,8 +222,36 @@ enum Job {
     Plain(usize),
 }
 
-fn work(document: &PdfDocument<'_>, shared: &Shared, report: &mut impl FnMut(Event) -> bool) {
-    let mut plain = 0..page_count(document);
+/// What a worker shows: the pages of a PDF or of a comic.
+pub(crate) trait Pages {
+    fn count(&self) -> usize;
+    fn picture(&mut self, request: Request) -> Option<Picture>;
+    fn text(&mut self, page: usize) -> PageText;
+    fn plain(&mut self, page: usize) -> String;
+}
+
+struct Pdf(PdfDocument<'static>);
+
+impl Pages for Pdf {
+    fn count(&self) -> usize {
+        page_count(&self.0)
+    }
+
+    fn picture(&mut self, request: Request) -> Option<Picture> {
+        page(&self.0, request.page).and_then(|page| draw(&page, request).ok())
+    }
+
+    fn text(&mut self, index: usize) -> PageText {
+        page(&self.0, index).map_or_else(PageText::default, |page| read_text(&self.0, &page))
+    }
+
+    fn plain(&mut self, index: usize) -> String {
+        page(&self.0, index).map_or_else(String::new, |page| text::plain(&page))
+    }
+}
+
+fn work(document: &mut dyn Pages, shared: &Shared, report: &mut impl FnMut(Event) -> bool) {
+    let mut plain = 0..document.count();
     loop {
         let job = {
             let mut wanted = lock(shared);
@@ -216,18 +275,11 @@ fn work(document: &PdfDocument<'_>, shared: &Shared, report: &mut impl FnMut(Eve
             }
         };
         let event = match job {
-            Job::Picture(request) => page(document, request.page)
-                .and_then(|page| draw(&page, request).ok())
+            Job::Picture(request) => document
+                .picture(request)
                 .map(|picture| Event::Picture(request, picture)),
-            Job::Text(index) => Some(Event::Text(
-                index,
-                page(document, index)
-                    .map_or_else(PageText::default, |page| read_text(document, &page)),
-            )),
-            Job::Plain(index) => Some(Event::Plain(
-                index,
-                page(document, index).map_or_else(String::new, |page| text::plain(&page)),
-            )),
+            Job::Text(index) => Some(Event::Text(index, document.text(index))),
+            Job::Plain(index) => Some(Event::Plain(index, document.plain(index))),
         };
         if event.is_some_and(|event| !report(event)) {
             return;
@@ -316,6 +368,7 @@ fn info(document: &PdfDocument<'_>) -> Info {
     Info {
         outline: outline(document, &sizes),
         sizes,
+        right_to_left: false,
     }
 }
 
@@ -420,7 +473,7 @@ fn read_text(document: &PdfDocument<'_>, page: &PdfPage<'_>) -> PageText {
 }
 
 /// Largest picture drawn, in pixels on either side.
-const MAX_PIXELS: f32 = 12_000.0;
+pub(crate) const MAX_PIXELS: f32 = 12_000.0;
 
 #[allow(
     clippy::cast_possible_truncation,

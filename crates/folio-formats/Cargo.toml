@@ -1,6 +1,6 @@
 [package]
 name = "folio-formats"
-description = "Readers for EPUB, PDF and audiobook files"
+description = "Readers for EPUB, PDF, audiobook, comic and text files"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,9 @@ authors.workspace = true
 publish.workspace = true
 
 [dependencies]
+chardetng.workspace = true
+encoding_rs.workspace = true
+flate2.workspace = true
 image.workspace = true
 lofty.workspace = true
 pdfium-render.workspace = true
