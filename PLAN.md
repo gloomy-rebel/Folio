@@ -5,7 +5,7 @@
 
 | | |
 |---|---|
-| **Status** | Approved 2026-12-17 — 0.9.0 Audiobooks released; next: 0.10.0 Extras |
+| **Status** | Approved 2026-12-17 — 0.10.0 Extras released; next: 0.11.0 Polish |
 | **License** | MIT |
 | **Versioning** | Semantic Versioning 2.0.0 |
 | **Commits** | Conventional Commits 1.0.0 |
@@ -55,11 +55,12 @@
 | | Highlights (5 colours + underline), notes, bookmarks | ✅ | 0.7 |
 | | Search in book | ✅ | 0.7 |
 | | Notes panel, export notes | ✅ (Markdown / JSON) | 0.7 |
-| | Look Up / Dictionary | ✅ Optional offline StarDict/Wiktionary dump | 0.10 |
+| | Look Up / Dictionary | ✅ Offline StarDict dictionaries, added by the user | 0.10 |
 | | Read Aloud (speech) | ✅ via OS TTS | 0.10 |
 | **PDF** | View, zoom, thumbnails, outline, search, highlights | ✅ | 0.8 |
 | **Audiobooks** | Player, chapters, speed, sleep timer, mini-player | ✅ (M4B/MP3/FLAC/Ogg/Opus) | 0.9 |
-| **Other formats** | — | ➕ CBZ comics, plain-text, FB2 (stretch) | 1.x |
+| **Other formats** | — | ➕ CBZ comics, plain text | 0.10 |
+| | — | ➕ FB2 (stretch) | 1.x |
 | **System** | Menu bar, keyboard shortcuts, full screen, multiple reader windows | ✅ | 0.3–0.11 |
 | | Reading goals & streaks | ✅ | 0.7 |
 | | Sync between devices | ➕ Optional folder-based sync (Syncthing/Dropbox-friendly) | 1.x |
@@ -178,7 +179,9 @@ they are added. `cargo-deny` enforces the license allowlist
 | `dark-light` | aqua | Detect system light/dark appearance | MIT OR Apache-2.0 |
 | `accesskit` | aqua | Accessibility tree for screen readers | MIT OR Apache-2.0 |
 | `zip` | formats | EPUB / CBZ container | MIT |
-| `quick-xml` | formats | OPF, NCX, nav, container.xml parsing | MIT |
+| `flate2` | formats | Compressed StarDict dictionaries (gzip, dictzip) | MIT OR Apache-2.0 |
+| `chardetng` + `encoding_rs` | formats | Detect and decode the encoding of plain-text files | MIT OR Apache-2.0 (`encoding_rs` also BSD-3-Clause) |
+| `quick-xml` | formats | OPF, NCX, nav, container.xml, ComicInfo parsing | MIT |
 | `html5ever` + `markup5ever_rcdom` | layout | Robust XHTML/HTML parsing of chapters | MIT OR Apache-2.0 |
 | `unicode-segmentation` | layout | Grapheme/word boundaries for selection | MIT OR Apache-2.0 |
 | `hyphenation` | layout | Knuth–Liang hyphenation for justified text | MIT OR Apache-2.0 |
@@ -190,7 +193,7 @@ they are added. `cargo-deny` enforces the license allowlist
 | `rodio` | audio | Audio output (cpal) | MIT OR Apache-2.0 |
 | `souvlaki` | app | Media keys and the system's Now Playing controls | MIT |
 | `lofty` | formats | Audiobook tags, cover art, chapter metadata | MIT OR Apache-2.0 |
-| `tts` | app | Read Aloud via OS speech engines | MIT |
+| `tts` | app | Read Aloud via OS speech engines (Speech Dispatcher on Linux: needs `libspeechd-dev`) | MIT |
 | `rusqlite` (feature `bundled`) | core | SQLite database with FTS5 search; schema migrations use SQLite's `user_version` (`rusqlite_migration` dropped: it lagged behind `rusqlite`) | MIT |
 | `serde` + `serde_json` | core | Serialization (settings, note export) | MIT OR Apache-2.0 |
 | `toml` | core | Settings file | MIT OR Apache-2.0 |

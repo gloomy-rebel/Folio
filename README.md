@@ -4,7 +4,7 @@
 
 # Folio
 
-**A beautiful, private reader for e-books, PDFs and audiobooks.**
+**A beautiful, private reader for e-books, PDFs, audiobooks and comics.**
 <br>
 The calm, familiar feel of macOS Books — on macOS, Windows and Linux. Written in Rust.
 
@@ -27,7 +27,8 @@ The calm, familiar feel of macOS Books — on macOS, Windows and Linux. Written 
 > [!NOTE]
 > Folio is in **early development**. It has a library and an EPUB reader with paged,
 > section-by-section and continuous scrolling views, two-page spreads, themes and typography,
-> a PDF viewer, an audiobook player, highlights, notes, bookmarks, search and reading goals. On macOS you can [build Folio.app](#build-a-macos-app) yourself. The features below describe the 1.0 target; see the
+> a PDF viewer, an audiobook player, a comic reader, Read Aloud, dictionary look-up, highlights,
+> notes, bookmarks, search and reading goals. On macOS you can [build Folio.app](#build-a-macos-app) yourself. The features below describe the 1.0 target; see the
 > [roadmap](#roadmap) for what ships when.
 
 ## Why Folio?
@@ -42,15 +43,17 @@ The calm, familiar feel of macOS Books — on macOS, Windows and Linux. Written 
 
 ### 📚 Library
 - Import by drag & drop, file dialog or a watched folder
-- **All · Want to Read · Finished · Books · Audiobooks · PDFs** smart sections
+- **All · Want to Read · Finished · Books · Audiobooks · PDFs · Comics · Unread** smart sections
 - Custom collections, grid and list views, sorting and instant search
 - Automatic covers and metadata, duplicate detection
 
 ### 📖 Reading
-- EPUB 2 & 3 with a purpose-built Rust layout engine
+- EPUB 2 & 3 and plain text with a purpose-built Rust layout engine
 - Paginated, scrolling and two-page spread modes
 - Six reading themes, curated reading fonts, size, spacing, margins and justification
 - Table of contents, progress slider and per-book reading position
+- **Read Aloud** with your system's voices: the spoken sentence is highlighted and the pages follow
+- **Look Up** words offline in your own StarDict dictionaries
 
 ### ✍️ Annotations
 - Highlights in five colours, underlines, notes and bookmarks
@@ -62,6 +65,10 @@ The calm, familiar feel of macOS Books — on macOS, Windows and Linux. Written 
 - A folder of audio files becomes one book; a mini-player, media keys and your place, kept to the second
 - PDFs as continuous, single or two pages, sharp at every zoom, with thumbnails, outline and links
 - The same highlights, notes, bookmarks and search in PDFs as in books; the files are never changed
+
+### 💬 Comics
+- CBZ comics as single or two pages, with wide pages shown whole, zoom and thumbnails
+- Right-to-left reading for manga, from the comic's own details or set per comic
 
 ### 🏠 Home
 - Continue Reading, Recently Added, daily reading goals and streaks
@@ -150,6 +157,32 @@ cover art get a generated one, like <i>The Odyssey</i> below.</sub>
   </tr>
 </table>
 
+### Read Aloud and Look Up
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/read-aloud.png" alt="A text file being read aloud: the spoken sentence is highlighted, with playback controls at the bottom"></td>
+    <td width="50%"><img src="docs/screenshots/look-up.png" alt="A popover with the dictionary entry for walk next to the selected word walked"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Read Aloud</b> — the sentence is highlighted, the pages follow</td>
+    <td align="center"><b>Look Up</b> in your own offline dictionaries</td>
+  </tr>
+</table>
+
+### Comics
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/comic-spread.png" alt="Two pages of a comic side by side"></td>
+    <td width="50%"><img src="docs/screenshots/comic-pages.png" alt="A right-to-left comic with thumbnails of its pages"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Two pages</b> side by side</td>
+    <td align="center"><b>Right to left</b>, with thumbnails of all pages</td>
+  </tr>
+</table>
+
 ### PDFs
 
 <table>
@@ -183,7 +216,8 @@ cover art get a generated one, like <i>The Odyssey</i> below.</sub>
 | EPUB 2 / 3 | ✅ | ✅ | DRM-free only |
 | PDF | ✅ | ✅ | via PDFium, also password-protected; scans without text can be read and bookmarked only |
 | M4B / M4A / MP3 / FLAC / Ogg / Opus | ✅ | 🔖 bookmarks with notes | DRM-free only; HE-AAC files play with reduced treble; Opus needs the [`opus` feature](#build-from-source) |
-| CBZ, TXT | 🗓️ | — | planned for 0.10 |
+| TXT | ✅ | ✅ | encoding and chapters are detected; Project Gutenberg's licence moves to the back |
+| CBZ | ✅ | 🔖 bookmarks | reads `ComicInfo.xml`; CBR and CB7 are not supported |
 
 ## Installation
 
@@ -201,8 +235,9 @@ Until then, macOS users can [build Folio.app](#build-a-macos-app) themselves.
 ### Build from source
 
 Requirements: the latest stable [Rust toolchain](https://rustup.rs).
-On Linux, also install the development headers for ALSA and xkbcommon
-(e.g. `libasound2-dev libxkbcommon-dev` on Debian/Ubuntu).
+On Linux, also install the development headers for ALSA, xkbcommon and Speech Dispatcher, and
+libclang (e.g. `libasound2-dev libxkbcommon-dev libspeechd-dev libclang-dev` on Debian/Ubuntu).
+Read Aloud needs Speech Dispatcher (`speech-dispatcher`) with a voice at run time.
 
 ```bash
 git clone <repository-url> folio
@@ -279,7 +314,7 @@ to collections, or remove it. Right-click or double-click a collection to rename
 |---|---|---|
 | Add to Library | <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>A</kbd> | <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>A</kbd> |
 | Search library | <kbd>⌘</kbd> <kbd>F</kbd> | <kbd>Ctrl</kbd> <kbd>F</kbd> |
-| Home / library sections | <kbd>⌘</kbd> <kbd>0</kbd> … <kbd>7</kbd> | <kbd>Ctrl</kbd> <kbd>0</kbd> … <kbd>7</kbd> |
+| Home / library sections | <kbd>⌘</kbd> <kbd>0</kbd> … <kbd>8</kbd> | <kbd>Ctrl</kbd> <kbd>0</kbd> … <kbd>8</kbd> |
 | Settings | <kbd>⌘</kbd> <kbd>,</kbd> | <kbd>Ctrl</kbd> <kbd>,</kbd> |
 | Close menu or sheet | <kbd>Esc</kbd> | <kbd>Esc</kbd> |
 
@@ -308,6 +343,21 @@ panel adds thumbnails of all pages. Highlights and notes in PDFs stay in Folio's
 the files are never changed. Folio asks for the password of a locked PDF each time and does
 not store it.
 
+Click the speaker in the toolbar to have a book, text file or PDF read aloud, from the
+selected text or the top of the page. The controls at the bottom pause, skip a sentence back
+or forward, change the speed and stop. Choose the voice under **Aa**; Folio uses the voices
+installed on your system and remembers one for each language. Scanned PDFs without text
+cannot be read aloud.
+
+To look up a word, right-click it, or select it and choose **Look Up**. Folio comes without
+a dictionary: add dictionaries in the StarDict format in **Settings**, as an archive
+(`.tar.gz`, `.zip`) or an `.ifo` file. They are copied into your library folder and searched on
+your computer only. **Search the Web** opens your browser with the word, and only when you
+click it.
+
+Comics turn their pages with a click on either side, the arrow keys or the slider. **Aa** has
+single and two pages, zoom and the reading direction, which Folio remembers for each comic.
+
 Click an audiobook to play it. Closing the player window keeps it playing, with controls at
 the bottom of the library; click the cover there to bring the player back. Folio remembers
 the place and the speed of each book, and starts a few seconds earlier after a longer break.
@@ -326,6 +376,7 @@ in earlier versions stay separate; remove them and add their folder to combine t
 | PDF at 100% / fit the page | <kbd>⌘</kbd> <kbd>0</kbd> / <kbd>⌘</kbd> <kbd>9</kbd> | <kbd>Ctrl</kbd> <kbd>0</kbd> / <kbd>Ctrl</kbd> <kbd>9</kbd> |
 | Search in the book | <kbd>⌘</kbd> <kbd>F</kbd> | <kbd>Ctrl</kbd> <kbd>F</kbd> |
 | Next / previous result | <kbd>⌘</kbd> <kbd>G</kbd> / <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>G</kbd> | <kbd>Ctrl</kbd> <kbd>G</kbd> / <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>G</kbd> |
+| Start / pause Read Aloud | <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>R</kbd> | <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>R</kbd> |
 | Add / remove a bookmark | <kbd>⌘</kbd> <kbd>D</kbd> | <kbd>Ctrl</kbd> <kbd>D</kbd> |
 | Undo removing a note or bookmark | <kbd>⌘</kbd> <kbd>Z</kbd> | <kbd>Ctrl</kbd> <kbd>Z</kbd> |
 | Copy selected text | <kbd>⌘</kbd> <kbd>C</kbd> or right-click | <kbd>Ctrl</kbd> <kbd>C</kbd> or right-click |
@@ -360,7 +411,7 @@ Folio is a Cargo workspace of focused crates:
 | Crate | Responsibility |
 |---|---|
 | `folio-core` | Library database, collections, progress, annotations, goals |
-| `folio-formats` | EPUB, PDF, audiobook and comic readers behind one document API |
+| `folio-formats` | EPUB, PDF, plain-text, audiobook, comic and dictionary readers |
 | `folio-layout` | XHTML + CSS → styled text → paginated layout |
 | `folio-aqua` | Reusable macOS-style widget kit and theme for iced |
 | `folio-audio` | Audiobook playback engine |
@@ -384,7 +435,7 @@ for the complete list.
 | 0.7.0 | Annotations & Home — highlights, notes, goals |
 | 0.8.0 | PDF support |
 | 0.9.0 | Audiobooks |
-| 0.10.0 | Read Aloud, dictionary, CBZ & TXT |
+| 0.10.0 | Read Aloud, dictionary look-up, CBZ & TXT |
 | 0.11.0 | Accessibility, localization, polish |
 | 0.12.0 | Release candidate & packaging |
 | **1.0.0** | **Stable release** |
