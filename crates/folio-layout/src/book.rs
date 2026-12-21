@@ -1,4 +1,5 @@
-//! A whole EPUB loaded for reading: chapters as blocks, images and contents.
+//! A whole book loaded for reading: chapters as blocks, images and contents. EPUBs
+//! and plain-text files are read this way.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -130,11 +131,14 @@ pub struct Book {
 }
 
 impl Book {
-    /// Opens and parses the EPUB at `path`.
+    /// Opens and parses the EPUB or text file at `path`.
     ///
     /// # Errors
-    /// Fails if the file is not a readable EPUB.
+    /// Fails if the file is not a readable EPUB or text file.
     pub fn open(path: &Path) -> Result<Self, Error> {
+        if folio_formats::Kind::from_path(path) == Some(folio_formats::Kind::Text) {
+            return Ok(Self::text(&folio_formats::text::read(path)?));
+        }
         let mut archive = Archive::open(path)?;
         let package = archive.package.clone();
         let mut sheets: HashMap<String, Stylesheet> = HashMap::new();
@@ -218,6 +222,54 @@ impl Book {
                 .collect();
         }
         Ok(book)
+    }
+
+    /// A plain text, each chapter a section with its heading in the contents.
+    pub fn text(text: &folio_formats::text::Text) -> Self {
+        let chapters = text
+            .chapters
+            .iter()
+            .enumerate()
+            .map(|(i, chapter)| {
+                let mut html = String::from("<html><body>");
+                if let Some(heading) = &chapter.heading {
+                    html.push_str("<h2>");
+                    html.push_str(&escape(heading));
+                    html.push_str("</h2>");
+                }
+                for paragraph in &chapter.paragraphs {
+                    html.push_str("<p>");
+                    html.push_str(&escape(paragraph).replace('\n', "<br/>"));
+                    html.push_str("</p>");
+                }
+                html.push_str("</body></html>");
+                let path = format!("text-{i}");
+                let content = content::build(&dom::parse(&html), &Stylesheet::default(), &|href| {
+                    (href.to_owned(), None)
+                });
+                Chapter {
+                    path,
+                    linear: true,
+                    content,
+                    heading: chapter.heading.clone(),
+                }
+            })
+            .collect();
+        let mut book = Self::from_chapters(chapters);
+        book.title.clone_from(&text.title);
+        book.contents = book
+            .chapters
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| {
+                Some(Contents {
+                    title: c.heading.clone()?,
+                    locator: Locator::chapter(i),
+                    level: 0,
+                })
+            })
+            .collect();
+        book
     }
 
     /// Builds a book from already parsed chapters (for tests and previews).
@@ -352,6 +404,12 @@ impl Book {
     }
 }
 
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
 fn stylesheet(
     root: &Element,
     base: &str,
@@ -434,6 +492,41 @@ mod tests {
         };
         assert_eq!(l.to_string().parse::<Locator>(), Ok(l));
         assert!("3/1/2".parse::<Locator>().is_err());
+    }
+
+    #[test]
+    fn text_files_become_books() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("poems.txt");
+        std::fs::write(
+            &path,
+            "Before.\n\nCHAPTER I.\n\nFish & <chips>.\n\nTyger Tyger,\nburning bright\n",
+        )
+        .unwrap();
+        let book = Book::open(&path).unwrap();
+        assert_eq!(book.chapters.len(), 2);
+        assert_eq!(
+            book.contents,
+            [Contents {
+                title: "CHAPTER I.".into(),
+                locator: Locator::chapter(1),
+                level: 0
+            }]
+        );
+        let texts: Vec<String> = book.chapters[1]
+            .content
+            .blocks
+            .iter()
+            .map(content::Block::text)
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "CHAPTER I.",
+                "Fish & <chips>.",
+                "Tyger Tyger,\nburning bright"
+            ]
+        );
     }
 
     #[test]

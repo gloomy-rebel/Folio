@@ -14,6 +14,7 @@ pub mod dom;
 pub mod layout;
 pub mod search;
 pub mod selection;
+pub mod sentences;
 pub mod widget;
 
 pub use book::{Book, Chapter, Contents, Locator};
